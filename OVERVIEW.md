@@ -1,0 +1,38 @@
+Threads adds side chats, a fork tree with merge-back, edit and retry from any earlier turn, and cross-provider handoff to every agent. Open it from the **Threads** pill above the composer, the Command Center, or the `/btw`, `/side`, `/fork` and `/handoff` commands. It appears as a **Threads** panel in the Explorer with four tabs.
+
+## Side chats
+
+Ask a question beside the current agent without adding to its history. `/btw` starts a read-only **Advice** chat; `/side` starts a **Work** chat that may change files. Each side chat runs in a hidden background agent that receives the parent's recent messages. Replies stream live. You can steer a running reply, stop it, answer the side agent's permission requests, and switch its model, thinking level and mode from the selector in the side-chat composer at any time. Any ready provider works. On providers without a plan or read-only mode, such as Pi, Advice mode is enforced by instructions only.
+
+When a side chat is useful, **Merge back** sends its findings to the parent. You can edit them first or condense them with **AI Distill**, then insert them into the parent's draft, send them (queued after the parent's current turn, or steered into it), or copy them. **Promote** turns a side chat into a full agent in the same workspace or a new git worktree.
+
+## Fork tree
+
+Records which agent came from which: forks, turn branches, edit-retries, handoffs, promoted side chats, and agents you link by hand. Each node shows its status, model, branch type and workspace. You can open any node and merge a child's work back into its parent.
+
+## Turns
+
+Lists the agent's turns. **Edit & Retry** starts a new agent with the turns before N as history and your revised prompt. **Branch here** carries turns 1 to N and a new prompt. Both can switch model and thinking level, and can run in the same workspace or a new isolated git worktree. Files on disk are never rewound.
+
+## Handoff
+
+Moves a task to another model or provider. Choose which turns to carry (all, the last 5, or a custom set), the target model and the workspace mode. The transfer manifest lists what moves, what stays behind, and any risks. You can edit the handoff packet or condense it with AI Distill before launching.
+
+## Safety
+
+Launching in the same workspace while the source agent is still running is blocked unless you choose to run both. A new worktree starts from committed HEAD, so uncommitted edits stay in your checkout.
+
+## Settings
+
+Under **Settings → Plugins → Threads**:
+
+- **Default model**: the model and thinking level new side chats start on; by default the main chat's. Each chat can still switch from its composer.
+- **Context from the main session**: how many recent parent messages a new side chat receives.
+- **Archive idle side-chat agents**: archives hidden side-chat agents after a period of inactivity. Transcripts stay, and the agent restarts on the next message.
+- **Attach side-chat agents to their parent**: archiving the parent then archives its side-chat agents.
+- **Hide Paseo's built-in Fork button**: off by default. On desktop and web, hides Paseo's own "Fork chat from here" button so forks go through Threads and appear in the fork tree. It relies on an internal Paseo detail, so a future Paseo release may show the button again. It has no effect on iOS or Android.
+- **AI Distill model and thinking**: the model for the short-lived helper agent that condenses merge-back findings and handoff packets. It does not affect side chats; by default the source agent's model.
+
+## Data and limits
+
+Side-chat transcripts and the lineage ledger are stored on the daemon machine in `$PASEO_HOME/plugin-data/paseo-threads/state.json`. History is passed to new agents as a text attachment of prompts, replies and tool names. Raw tool output, reasoning, images and provider session state are not carried. Stop works by reopening the side agent's session, which interrupts its turn. Requires Paseo 0.17.4 or later.

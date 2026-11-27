@@ -1,0 +1,438 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import { useAgent, usePaseo } from "@getpaseo/plugin/client";
+import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
+import { useQuery } from "@tanstack/react-query";
+import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { Platform, Pressable, Text, View, type NativeSyntheticEvent, type TextInputKeyPressEventData, type TextInputProps } from "react-native";
+import { chatKeyAction, type ChatKey } from "../shared/keys";
+import { filterModels } from "../shared/models";
+
+export function makeStyles(theme: PluginTheme, compact: boolean) {
+  const c = theme.colors;
+  const pad = compact ? 10 : 14;
+  return {
+    c,
+    compact,
+    pad,
+    root: { flex: 1, backgroundColor: c.surface0 },
+    body: { padding: pad, gap: compact ? 10 : 12 },
+    card: { backgroundColor: c.surface1, borderColor: c.border, borderWidth: 1, borderRadius: 10, padding: pad, gap: 8 },
+    row: { flexDirection: "row" as const, alignItems: "center" as const, gap: 8, flexWrap: "wrap" as const },
+    title: { color: c.foreground, fontSize: compact ? 15 : 16, fontWeight: "600" as const },
+    text: { color: c.foreground, fontSize: 14, lineHeight: 20 },
+    muted: { color: c.foregroundMuted, fontSize: 12, lineHeight: 17 },
+    label: { color: c.foregroundMuted, fontSize: 11, fontWeight: "600" as const, textTransform: "uppercase" as const, letterSpacing: 0.5 },
+    input: {
+      color: c.foreground,
+      backgroundColor: c.surface2,
+      borderColor: c.border,
+      borderWidth: 1,
+      borderRadius: 8,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+      fontSize: 14,
+      minHeight: 40,
+    },
+  };
+}
+export type Styles = ReturnType<typeof makeStyles>;
+
+const StylesContext = createContext<Styles | null>(null);
+export function StylesProvider({ theme, compact, children }: { theme: PluginTheme; compact: boolean; children: ReactNode }) {
+  const styles = useMemo(() => makeStyles(theme, compact), [theme, compact]);
+  return <StylesContext.Provider value={styles}>{children}</StylesContext.Provider>;
+}
+export function useStyles(): Styles {
+  const styles = useContext(StylesContext);
+  if (!styles) throw new Error("StylesProvider is missing");
+  return styles;
+}
+
+type Tone = "primary" | "default" | "danger" | "ghost";
+
+export function Button(props: {
+  label: string;
+  onPress: () => void;
+  tone?: Tone;
+  icon?: string;
+  disabled?: boolean;
+  busy?: boolean;
+  accessibilityLabel?: string;
+}) {
+  const s = useStyles();
+  const tone = props.tone ?? "default";
+  const disabled = props.disabled || props.busy;
+  const bg = tone === "primary" ? s.c.accent : tone === "ghost" ? "transparent" : s.c.surface2;
+  const fg = tone === "primary" ? s.c.accentForeground : tone === "danger" ? s.c.statusDanger : s.c.foreground;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
+      accessibilityState={{ disabled: Boolean(disabled), busy: Boolean(props.busy) }}
+      disabled={disabled}
+      onPress={props.onPress}
+      style={({ pressed }) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingHorizontal: 10,
+        paddingVertical: s.compact ? 6 : 7,
+        borderRadius: 8,
+        backgroundColor: bg,
+        borderWidth: tone === "ghost" ? 0 : 1,
+        borderColor: tone === "primary" ? s.c.accent : s.c.border,
+        opacity: disabled ? 0.5 : pressed ? 0.75 : 1,
+      })}
+    >
+      {props.icon ? <Icon name={props.icon} size={14} color={fg} /> : null}
+      <Text style={{ color: fg, fontSize: 13, fontWeight: "500" }}>{props.busy ? `${props.label}…` : props.label}</Text>
+    </Pressable>
+  );
+}
+
+/** A row of mutually exclusive choices. */
+export function Choice<T extends string>(props: {
+  value: T;
+  options: readonly { value: T; label: string }[];
+  onChange: (value: T) => void;
+  disabled?: boolean;
+  label?: string;
+}) {
+  const s = useStyles();
+  return (
+    <View style={{ gap: 4 }}>
+      {props.label ? <Text style={s.label}>{props.label}</Text> : null}
+      <View style={s.row} accessibilityRole="radiogroup">
+        {props.options.map((option) => {
+          const selected = option.value === props.value;
+          return (
+            <Pressable
+              key={option.value}
+              accessibilityRole="radio"
+              accessibilityState={{ selected, disabled: Boolean(props.disabled) }}
+              disabled={props.disabled}
+              onPress={() => props.onChange(option.value)}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: 999,
+                borderWidth: 1,
+                borderColor: selected ? s.c.accent : s.c.border,
+                backgroundColor: selected ? s.c.accent : s.c.surface2,
+                opacity: props.disabled ? 0.5 : 1,
+              }}
+            >
+              <Text style={{ color: selected ? s.c.accentForeground : s.c.foreground, fontSize: 12 }}>{option.label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
+export function Field(props: TextInputProps & { label?: string }) {
+  const s = useStyles();
+  const { label, style, ...rest } = props;
+  return (
+    <View style={{ gap: 4 }}>
+      {label ? <Text style={s.label}>{label}</Text> : null}
+      <TextInput
+        placeholderTextColor={s.c.foregroundMuted}
+        accessibilityLabel={label ?? props.placeholder}
+        {...rest}
+        style={[s.input, props.multiline ? { minHeight: 80, textAlignVertical: "top" } : null, style]}
+      />
+    </View>
+  );
+}
+
+/**
+ * A multiline message box that behaves like the main chat composer on desktop and web:
+ * Enter sends, Ctrl/Cmd+Enter (or Shift+Enter) inserts a new line. Phones keep Enter as a new line.
+ */
+export function ChatInput(props: {
+  value: string;
+  onChangeText: (text: string) => void;
+  onSubmit: () => void;
+  placeholder: string;
+  accessibilityLabel: string;
+}) {
+  const [selection, setSelection] = useState({ start: 0, end: 0 });
+  // Set once to place the cursor after an inserted line break, then released so typing stays uncontrolled.
+  const [cursor, setCursor] = useState<{ start: number; end: number } | undefined>();
+  const onKeyPress = (event: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
+    // On web, nativeEvent is the DOM KeyboardEvent, so it carries the modifier keys.
+    const action = chatKeyAction(event.nativeEvent as ChatKey, props.value, selection);
+    if (action.kind === "ignore") return;
+    event.preventDefault();
+    if (action.kind === "send") return props.onSubmit();
+    // Browsers do not add a line for Ctrl+Enter in a textarea, so insert it ourselves.
+    props.onChangeText(action.value);
+    setCursor({ start: action.cursor, end: action.cursor });
+  };
+  return (
+    <Field
+      multiline
+      value={props.value}
+      onChangeText={props.onChangeText}
+      placeholder={props.placeholder}
+      accessibilityLabel={props.accessibilityLabel}
+      accessibilityHint={Platform.OS === "web" ? "Enter sends. Ctrl+Enter adds a new line." : undefined}
+      onKeyPress={Platform.OS === "web" ? onKeyPress : undefined}
+      selection={cursor}
+      onSelectionChange={(event) => {
+        setSelection(event.nativeEvent.selection);
+        setCursor(undefined);
+      }}
+    />
+  );
+}
+
+export function Notice({ tone, text }: { tone: "warning" | "danger" | "info"; text: string }) {
+  const s = useStyles();
+  const color = tone === "danger" ? s.c.statusDanger : tone === "warning" ? s.c.statusWarning : s.c.foregroundMuted;
+  return (
+    <View style={{ flexDirection: "row", gap: 6, alignItems: "flex-start" }} accessibilityRole="alert">
+      <Icon name={tone === "info" ? "Info" : "TriangleAlert"} size={14} color={color} />
+      <Text style={{ color, fontSize: 12, lineHeight: 17, flex: 1 }}>{text}</Text>
+    </View>
+  );
+}
+
+export function Badge({ text, tone }: { text: string; tone?: "accent" | "success" | "warning" | "muted" }) {
+  const s = useStyles();
+  const color =
+    tone === "success" ? s.c.statusSuccess : tone === "warning" ? s.c.statusWarning : tone === "accent" ? s.c.accent : s.c.foregroundMuted;
+  return (
+    <View style={{ borderColor: color, borderWidth: 1, borderRadius: 999, paddingHorizontal: 6, paddingVertical: 1 }}>
+      <Text style={{ color, fontSize: 10, fontWeight: "600" }}>{text}</Text>
+    </View>
+  );
+}
+
+export const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+// ---------- model catalog ----------
+
+export interface CatalogModel {
+  value: string;
+  label: string;
+  provider: string;
+  providerLabel: string;
+  thinking: { id: string; label: string }[];
+}
+
+/** Every model of every ready provider. Refetched when a picker opens, so newly added providers show up. */
+export function useCatalog() {
+  const paseo = usePaseo();
+  return useQuery({
+    queryKey: ["catalog"],
+    staleTime: 10_000,
+    queryFn: async (): Promise<CatalogModel[]> => {
+      const snapshot = await paseo.providers.snapshot();
+      return snapshot.entries
+        .filter((entry) => entry.status === "ready" && entry.enabled !== false)
+        .flatMap((entry) =>
+          (entry.models ?? []).map((model) => ({
+            value: `${entry.provider}/${model.id}`,
+            label: model.label ?? model.id,
+            provider: entry.provider,
+            providerLabel: entry.label ?? entry.provider,
+            thinking: (model.thinkingOptions ?? []).map((o) => ({ id: o.id, label: o.label ?? o.id })),
+          })),
+        );
+    },
+  });
+}
+
+export function modelLabel(catalog: CatalogModel[] | undefined, value: string) {
+  const found = catalog?.find((m) => m.value === value);
+  return found ? `${found.providerLabel} · ${found.label}` : value;
+}
+
+const MAX_ROWS = 60;
+
+/** Provider tabs, then a searchable model list, then thinking level. Collapsed until pressed. */
+export function ModelPicker(props: {
+  model: string;
+  thinking: string | null;
+  onChange: (model: string, thinking: string | null) => void;
+  label?: string;
+  disabled?: boolean;
+  /** Offers an empty value with this label, e.g. "Same as the source agent". */
+  emptyLabel?: string;
+}) {
+  const s = useStyles();
+  const catalog = useCatalog();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [tab, setTab] = useState<string | null>(null);
+  const all = catalog.data ?? [];
+  const current = all.find((m) => m.value === props.model);
+  const providers = [...new Map(all.map((m) => [m.provider, m.providerLabel])).entries()].map(([value, label]) => ({
+    value,
+    label: `${label} (${all.filter((m) => m.provider === value).length})`,
+  }));
+  const provider = tab ?? current?.provider ?? providers[0]?.value ?? "";
+  const searching = query.trim().length > 0;
+  const matches = filterModels(all, provider, query);
+  const shown = matches.slice(0, MAX_ROWS);
+  const thinkingLabel = current?.thinking.find((t) => t.id === props.thinking)?.label;
+  const summary = props.model ? modelLabel(all, props.model) : (props.emptyLabel ?? "Choose a model");
+  const pick = (value: string, closes: boolean) => {
+    props.onChange(value, null);
+    if (closes) setOpen(false);
+  };
+  return (
+    <View style={{ gap: 6 }}>
+      {props.label ? <Text style={s.label}>{props.label}</Text> : null}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Model: ${summary}. Change model`}
+        accessibilityState={{ expanded: open, disabled: Boolean(props.disabled) }}
+        disabled={props.disabled}
+        onPress={() => {
+          if (!open) void catalog.refetch();
+          setOpen(!open);
+        }}
+        style={[s.input, { flexDirection: "row", alignItems: "center", gap: 6, opacity: props.disabled ? 0.5 : 1 }]}
+      >
+        <Icon name="Cpu" size={14} color={s.c.foregroundMuted} />
+        <Text style={[s.text, { flex: 1 }]} numberOfLines={1}>
+          {summary}
+          {thinkingLabel ? ` · ${thinkingLabel}` : ""}
+        </Text>
+        <Icon name={open ? "ChevronUp" : "ChevronDown"} size={14} color={s.c.foregroundMuted} />
+      </Pressable>
+      {open ? (
+        <View style={[s.card, { padding: 8, gap: 6 }]}>
+          {catalog.isLoading ? <Text style={s.muted}>Loading models…</Text> : null}
+          {catalog.error ? <Notice tone="danger" text={errorText(catalog.error)} /> : null}
+          {providers.length > 1 ? (
+            <Choice value={provider} options={providers} onChange={(value) => (setTab(value), setQuery(""))} />
+          ) : null}
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search this provider"
+            placeholderTextColor={s.c.foregroundMuted}
+            accessibilityLabel="Search this provider's models"
+            autoFocus={!s.compact}
+            style={[s.input, { minHeight: 34, paddingVertical: 5 }]}
+          />
+          {props.emptyLabel && !searching ? (
+            <ModelRow label={props.emptyLabel} selected={!props.model} onPress={() => pick("", true)} />
+          ) : null}
+          {/* Bounded so an open list inside the pinned side-chat composer cannot push the messages away. */}
+          <ScrollView style={{ maxHeight: 260 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+            {shown.map((model) => (
+              <ModelRow
+                key={model.value}
+                label={model.label}
+                selected={model.value === props.model}
+                onPress={() => pick(model.value, !model.thinking.length)}
+              />
+            ))}
+          </ScrollView>
+          {shown.length < matches.length ? (
+            <Text style={[s.muted, { paddingHorizontal: 8 }]}>
+              Showing {shown.length} of {matches.length}. Type to narrow.
+            </Text>
+          ) : null}
+          {!catalog.isLoading && matches.length === 0 ? <Text style={s.muted}>No models match.</Text> : null}
+        </View>
+      ) : null}
+      {current?.thinking.length ? (
+        <Choice
+          label="Thinking"
+          value={props.thinking ?? ""}
+          options={[{ value: "", label: "Default" }, ...current.thinking.map((t) => ({ value: t.id, label: t.label }))]}
+          onChange={(value) => props.onChange(props.model, value || null)}
+          disabled={props.disabled}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+function ModelRow(props: { label: string; detail?: string; selected: boolean; onPress: () => void }) {
+  const s = useStyles();
+  return (
+    <Pressable
+      accessibilityRole="radio"
+      accessibilityState={{ selected: props.selected }}
+      onPress={props.onPress}
+      style={{ paddingVertical: 6, paddingHorizontal: 8, borderRadius: 6, backgroundColor: props.selected ? s.c.surface2 : "transparent" }}
+    >
+      <Text style={[s.text, { fontWeight: props.selected ? "600" : "400" }]}>{props.label}</Text>
+      {props.detail ? <Text style={s.muted}>{props.detail}</Text> : null}
+    </Pressable>
+  );
+}
+
+// ---------- launch options shared by branch, promote and handoff ----------
+
+export interface LaunchOptions {
+  model: string;
+  thinkingOptionId: string | null;
+  workspaceMode: "same" | "worktree";
+  allowWhileRunning: boolean;
+}
+
+export function LaunchOptionsEditor(props: {
+  sourceAgentId: string;
+  value: LaunchOptions;
+  onChange: (value: LaunchOptions) => void;
+}) {
+  const s = useStyles();
+  const running = useAgent(props.sourceAgentId, (agent) => agent.status === "running");
+  const set = (patch: Partial<LaunchOptions>) => props.onChange({ ...props.value, ...patch });
+  return (
+    <View style={{ gap: 10 }}>
+      <ModelPicker
+        label="Target model"
+        model={props.value.model}
+        thinking={props.value.thinkingOptionId}
+        onChange={(model, thinkingOptionId) => set({ model, thinkingOptionId })}
+      />
+      <Choice
+        label="Workspace"
+        value={props.value.workspaceMode}
+        options={[
+          { value: "same", label: "Same workspace" },
+          { value: "worktree", label: "New isolated git worktree" },
+        ]}
+        onChange={(workspaceMode) => set({ workspaceMode })}
+      />
+      <Text style={s.muted}>
+        {props.value.workspaceMode === "same"
+          ? "Shares this directory, including uncommitted edits. Best for a sequential baton pass."
+          : "Branches from committed HEAD into a new worktree. Your checkout and its uncommitted edits stay untouched."}
+      </Text>
+      {props.value.workspaceMode === "same" && running ? (
+        <View style={{ gap: 6 }}>
+          <Notice tone="warning" text="The source agent is running in this directory. Two agents editing the same files can collide." />
+          <Choice
+            value={props.value.allowWhileRunning ? "yes" : "no"}
+            options={[
+              { value: "no", label: "Block while it runs" },
+              { value: "yes", label: "Run both anyway" },
+            ]}
+            onChange={(v) => set({ allowWhileRunning: v === "yes" })}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+export function useDefaultLaunch(agentId: string): LaunchOptions {
+  const agent = useAgent(agentId, (a) => ({ provider: a.provider, model: a.model, thinking: a.thinkingOptionId }));
+  return {
+    model: agent ? (agent.model ? `${agent.provider}/${agent.model}` : agent.provider) : "",
+    thinkingOptionId: agent?.thinking ?? null,
+    workspaceMode: "same",
+    allowWhileRunning: false,
+  };
+}

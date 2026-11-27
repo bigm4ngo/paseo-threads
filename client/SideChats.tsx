@@ -1,0 +1,448 @@
+import type { PluginAgentPanelProps } from "@getpaseo/plugin/client";
+import { usePaseo, useRpc, useSettings } from "@getpaseo/plugin/client";
+import { Icon, Markdown, ScrollView, StreamedText, copyText, useToast } from "@getpaseo/plugin/client/ui";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { Pressable, Text, View, type ScrollView as NativeScrollView } from "react-native";
+import {
+  sideCreate,
+  sideDelete,
+  sideList,
+  sidePromote,
+  sideSend,
+  sideStop,
+  sideUpdate,
+  threadsSettings,
+  type SideChat,
+  type SideMode,
+} from "../shared/contracts";
+import { MergeBack } from "./MergeBack";
+import {
+  Badge,
+  Button,
+  ChatInput,
+  Choice,
+  Field,
+  LaunchOptionsEditor,
+  ModelPicker,
+  Notice,
+  errorText,
+  modelLabel,
+  useCatalog,
+  useDefaultLaunch,
+  useStyles,
+  type LaunchOptions,
+} from "./ui";
+
+const MODES = [
+  { value: "advice" as const, label: "Advice (read-only)" },
+  { value: "work" as const, label: "Work" },
+];
+
+export function SideChats(props: {
+  agentId: string;
+  navigation: PluginAgentPanelProps["navigation"];
+  selectedId: string | null;
+  onSelect: (id: string | null) => void;
+}) {
+  const s = useStyles();
+  const list = useRpc(sideList);
+  const create = useRpc(sideCreate);
+  const [newMode, setNewMode] = useState<SideMode>("advice");
+  const parentModel = useDefaultLaunch(props.agentId);
+  const configured = useSettings(threadsSettings);
+  const sideModel = configured.status === "ready" ? configured.values.sideModel : "";
+  // Mirrors the server's default when the user picks nothing: the settings model, else the main chat's.
+  const defaultModel = sideModel
+    ? { model: sideModel, thinking: configured.status === "ready" ? configured.values.sideThinkingOptionId || null : null }
+    : { model: parentModel.model, thinking: parentModel.thinkingOptionId };
+  const [newModel, setNewModel] = useState<{ model: string; thinking: string | null } | null>(null);
+  const [question, setQuestion] = useState("");
+  const chats = useQuery({ queryKey: ["side", props.agentId], queryFn: () => list({ parentAgentId: props.agentId }) });
+  const creating = useMutation({
+    mutationFn: (q: string | undefined) =>
+      create({
+        parentAgentId: props.agentId,
+        mode: newMode,
+        question: q,
+        ...(newModel ? { model: newModel.model, thinkingOptionId: newModel.thinking } : {}),
+      }),
+    onSuccess: ({ chat }) => {
+      setQuestion("");
+      props.onSelect(chat.id);
+      void chats.refetch();
+    },
+  });
+
+  const all = chats.data?.chats ?? [];
+  const selected = all.find((c) => c.id === props.selectedId) ?? null;
+
+  return (
+    <View style={{ flex: 1 }}>
+      <ScrollView
+        horizontal
+        style={{ flexGrow: 0 }}
+        contentContainerStyle={[s.row, { flexWrap: "nowrap", paddingHorizontal: s.pad, paddingVertical: 8 }]}
+        showsHorizontalScrollIndicator={false}
+      >
+        {all.map((chat) => (
+          <ChatChip key={chat.id} chat={chat} selected={chat.id === selected?.id} onPress={() => props.onSelect(chat.id)} />
+        ))}
+        <Button label="New" icon="Plus" onPress={() => props.onSelect(null)} tone={selected ? "default" : "primary"} />
+      </ScrollView>
+      {chats.error ? (
+        <View style={{ paddingHorizontal: s.pad }}>
+          <Notice tone="danger" text={errorText(chats.error)} />
+        </View>
+      ) : null}
+      {selected ? (
+        <ChatView key={selected.id} chat={selected} navigation={props.navigation} onDeleted={() => props.onSelect(null)} />
+      ) : (
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={[s.body, { paddingTop: 0 }]} keyboardShouldPersistTaps="handled">
+          <View style={s.card}>
+            <Text style={s.title}>Ask on the side</Text>
+            <Text style={s.muted}>
+              A side chat runs in a hidden agent next to this one, with its recent messages as context. The main session's
+              history stays untouched.
+            </Text>
+            <Choice label="Mode" value={newMode} options={MODES} onChange={setNewMode} />
+            <ModelPicker
+              label="Model"
+              model={(newModel ?? defaultModel).model}
+              thinking={(newModel ?? defaultModel).thinking}
+              onChange={(model, thinking) => setNewModel({ model, thinking })}
+            />
+            <ChatInput
+              value={question}
+              onChangeText={setQuestion}
+              onSubmit={() => question.trim() && !creating.isPending && creating.mutate(question.trim())}
+              placeholder="Ask a side question without touching the main session…"
+              accessibilityLabel="Side question"
+            />
+            <View style={s.row}>
+              <Button
+                label="Ask"
+                tone="primary"
+                icon="Send"
+                busy={creating.isPending}
+                disabled={!question.trim()}
+                onPress={() => creating.mutate(question.trim())}
+              />
+              <Button label="Empty chat" onPress={() => creating.mutate(undefined)} disabled={creating.isPending} />
+            </View>
+            {creating.error ? <Notice tone="danger" text={errorText(creating.error)} /> : null}
+          </View>
+        </ScrollView>
+      )}
+    </View>
+  );
+}
+
+function ChatChip({ chat, selected, onPress }: { chat: SideChat; selected: boolean; onPress: () => void }) {
+  const s = useStyles();
+  return (
+    <Pressable
+      accessibilityRole="tab"
+      accessibilityState={{ selected }}
+      accessibilityLabel={`Side chat ${chat.title}${chat.pending.length ? ", replying" : ""}`}
+      onPress={onPress}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 5,
+        maxWidth: 220,
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: selected ? s.c.accent : s.c.border,
+        backgroundColor: selected ? s.c.surface2 : s.c.surface1,
+      }}
+    >
+      <Icon
+        name={chat.pending.length ? "LoaderCircle" : chat.mode === "work" ? "Wrench" : "MessageCircleQuestion"}
+        size={12}
+        color={chat.pending.length ? s.c.accent : s.c.foregroundMuted}
+      />
+      <Text style={{ color: s.c.foreground, fontSize: 12 }} numberOfLines={1}>
+        {chat.title}
+      </Text>
+    </Pressable>
+  );
+}
+
+type Panel = "none" | "merge" | "promote" | "delete";
+
+function ChatView({
+  chat,
+  navigation,
+  onDeleted,
+}: {
+  chat: SideChat;
+  navigation: PluginAgentPanelProps["navigation"];
+  onDeleted: () => void;
+}) {
+  const s = useStyles();
+  const toast = useToast();
+  const catalog = useCatalog();
+  const send = useRpc(sideSend);
+  const stop = useRpc(sideStop);
+  const update = useRpc(sideUpdate);
+  const remove = useRpc(sideDelete);
+  const [draft, setDraft] = useState("");
+  const [panel, setPanel] = useState<Panel>("none");
+  const scroller = useRef<NativeScrollView>(null);
+  const busy = chat.pending.length > 0;
+  // Forms open at the top of the message area, so bring them into view.
+  const openPanel = (next: Panel) => {
+    setPanel(panel === next ? "none" : next);
+    if (panel !== next) scroller.current?.scrollTo({ y: 0, animated: true });
+  };
+
+  const sending = useMutation({ mutationFn: (text: string) => send({ id: chat.id, text }), onSuccess: () => setDraft("") });
+  const stopping = useMutation({ mutationFn: () => stop({ id: chat.id }) });
+  const updating = useMutation({ mutationFn: (patch: Parameters<typeof update>[0]) => update(patch) });
+  const deleting = useMutation({ mutationFn: () => remove({ id: chat.id }), onSuccess: onDeleted });
+
+  const submit = () => draft.trim() && sending.mutate(draft.trim());
+  const error = sending.error ?? stopping.error ?? updating.error ?? deleting.error;
+
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={[s.card, { marginHorizontal: s.pad }]}>
+        <View style={s.row}>
+          <Text style={[s.title, { flex: 1 }]} numberOfLines={2}>
+            {chat.title}
+          </Text>
+          {chat.mergedBackAt ? <Badge text="Merged" tone="success" /> : null}
+          {chat.promotedAgentId ? <Badge text="Promoted" tone="accent" /> : null}
+        </View>
+        <Text style={s.muted}>
+          {chat.mode === "advice" ? "Advice, read-only" : "Work"} · {modelLabel(catalog.data, chat.model)}
+          {chat.tempAgentId ? "" : " · agent asleep, wakes on the next message"}
+        </Text>
+        <View style={s.row}>
+          <Button label="Merge back" icon="GitMerge" disabled={!chat.messages.length} onPress={() => openPanel("merge")} />
+          <Button label="Promote" icon="ArrowUpRight" disabled={!chat.messages.length} onPress={() => openPanel("promote")} />
+          <Button label="Delete" icon="Trash2" tone="danger" onPress={() => openPanel("delete")} />
+        </View>
+      </View>
+
+      <ScrollView
+        ref={scroller}
+        style={{ flex: 1 }}
+        contentContainerStyle={s.body}
+        keyboardShouldPersistTaps="handled"
+        // Follow new messages and streaming text, unless a merge/promote/delete form is open at the top.
+        onContentSizeChange={() => panel === "none" && scroller.current?.scrollToEnd({ animated: false })}
+      >
+        {panel === "merge" ? <MergeBack source={{ kind: "side", id: chat.id }} onClose={() => setPanel("none")} /> : null}
+        {panel === "promote" ? (
+          <Promote chat={chat} onDone={(agentId) => (setPanel("none"), navigation?.openAgent({ agentId }))} />
+        ) : null}
+        {panel === "delete" ? (
+          <View style={s.card}>
+            <Text style={s.text}>Delete this side chat and its transcript? This cannot be undone.</Text>
+            <View style={s.row}>
+              <Button label="Delete permanently" tone="danger" busy={deleting.isPending} onPress={() => deleting.mutate()} />
+              <Button label="Cancel" onPress={() => setPanel("none")} />
+            </View>
+          </View>
+        ) : null}
+
+        {chat.messages.length === 0 && !busy ? <Text style={s.muted}>Ask a question below to start this side chat.</Text> : null}
+        {chat.messages.map((message, index) => (
+          <Message key={index} role={message.role} text={message.text} error={message.error} onCopy={() => void copyText(message.text).then(() => toast.show("Copied"))} />
+        ))}
+        {busy ? (
+          <>
+            {chat.pending.map((text, index) => (
+              <Message key={`p${index}`} role="user" text={text} />
+            ))}
+            <LiveReply tempAgentId={chat.tempAgentId} />
+          </>
+        ) : null}
+      </ScrollView>
+
+      <View style={[s.card, { margin: s.pad, marginTop: 0 }]}>
+        <ChatInput
+          value={draft}
+          onChangeText={setDraft}
+          onSubmit={() => !sending.isPending && submit()}
+          placeholder={busy ? "Steer the running reply…" : "Ask a follow-up…"}
+          accessibilityLabel="Side chat message"
+        />
+        {/* Like the main composer's selector: applies from the next message, which starts a fresh side agent with this transcript. */}
+        <ModelPicker
+          model={chat.model}
+          thinking={chat.thinkingOptionId}
+          disabled={busy || updating.isPending}
+          onChange={(model, thinkingOptionId) => updating.mutate({ id: chat.id, model, thinkingOptionId })}
+        />
+        <View style={[s.row, { justifyContent: "space-between" }]}>
+          <Choice
+            value={chat.mode}
+            options={MODES}
+            disabled={busy || updating.isPending}
+            onChange={(mode) => updating.mutate({ id: chat.id, mode })}
+          />
+          <View style={s.row}>
+            {busy ? <Button label="Stop" icon="Square" busy={stopping.isPending} onPress={() => stopping.mutate()} /> : null}
+            <Button
+              label={busy ? "Steer" : "Send"}
+              tone="primary"
+              icon={busy ? "Navigation" : "Send"}
+              busy={sending.isPending}
+              disabled={!draft.trim()}
+              onPress={submit}
+            />
+          </View>
+        </View>
+        {error ? <Notice tone="danger" text={errorText(error)} /> : null}
+      </View>
+    </View>
+  );
+}
+
+function Message(props: { role: "user" | "assistant"; text: string; error?: string; onCopy?: () => void }) {
+  const s = useStyles();
+  const user = props.role === "user";
+  return (
+    <View
+      style={{
+        alignSelf: user ? "flex-end" : "stretch",
+        maxWidth: user ? "90%" : "100%",
+        backgroundColor: user ? s.c.surface2 : "transparent",
+        borderRadius: 10,
+        paddingHorizontal: user ? 10 : 2,
+        paddingVertical: user ? 8 : 2,
+        gap: 4,
+      }}
+    >
+      {user ? <Text style={s.text} selectable>{props.text}</Text> : props.text ? <Markdown>{props.text}</Markdown> : null}
+      {props.error ? <Notice tone={props.error === "Stopped" ? "info" : "danger"} text={props.error} /> : null}
+      {!user && props.text && props.onCopy ? (
+        <View style={{ alignSelf: "flex-start" }}>
+          <Button label="Copy" tone="ghost" icon="Copy" onPress={props.onCopy} accessibilityLabel="Copy reply" />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+interface Live {
+  text: string;
+  tools: string[];
+  thinking: boolean;
+  permissions: { id: string; title: string }[];
+}
+
+/** Follows the hidden agent's running turn: refetches on every timeline event, with a slow poll as a safety net. */
+function LiveReply({ tempAgentId }: { tempAgentId: string | null }) {
+  const s = useStyles();
+  const paseo = usePaseo();
+  const [live, setLive] = useState<Live>({ text: "", tools: [], thinking: true, permissions: [] });
+  const [answering, setAnswering] = useState(false);
+
+  useEffect(() => {
+    if (!tempAgentId) return;
+    const handle = paseo.agents.ref(tempAgentId);
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const pull = async () => {
+      try {
+        const page = await handle.timeline.refetch({ projection: "canonical", direction: "tail", limit: 1, wholeTurns: true });
+        const items = page.entries.map((entry) => entry.item);
+        const lastUser = items.map((i) => i.type).lastIndexOf("user_message");
+        const turn = items.slice(lastUser + 1);
+        const text = turn.flatMap((i) => (i.type === "assistant_message" ? [i.text] : [])).join("\n\n");
+        const tools = turn.flatMap((i) => (i.type === "tool_call" ? [i.name] : []));
+        const pending = handle.pendingPermissions ?? [];
+        if (!disposed) {
+          setLive({
+            text,
+            tools,
+            thinking: !text,
+            permissions: pending.map((p) => ({ id: p.id, title: p.title ?? p.name ?? p.kind })),
+          });
+        }
+      } catch {
+        // The next event or poll retries.
+      }
+    };
+    const schedule = () => {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        void pull();
+      }, 200);
+    };
+    const unsubscribe = handle.timeline.subscribe(schedule);
+    const poll = setInterval(() => void pull(), 2500);
+    void pull();
+    return () => {
+      disposed = true;
+      unsubscribe();
+      clearInterval(poll);
+      if (timer) clearTimeout(timer);
+    };
+  }, [paseo, tempAgentId]);
+
+  async function answer(requestId: string, behavior: "allow" | "deny") {
+    if (!tempAgentId) return;
+    setAnswering(true);
+    try {
+      await paseo.agents.ref(tempAgentId).respondToPermission({ requestId, response: { behavior } });
+      setLive((v) => ({ ...v, permissions: v.permissions.filter((p) => p.id !== requestId) }));
+    } finally {
+      setAnswering(false);
+    }
+  }
+
+  return (
+    <View style={{ gap: 6 }} accessibilityLiveRegion="polite">
+      {live.text ? <StreamedText text={live.text} phase="streaming" selectable /> : null}
+      <View style={s.row}>
+        <Icon name="LoaderCircle" size={13} color={s.c.accent} />
+        <Text style={s.muted}>
+          {live.thinking ? "Thinking…" : "Streaming…"}
+          {live.tools.length ? ` · ${live.tools.length} tool call${live.tools.length === 1 ? "" : "s"} (${live.tools.slice(-3).join(", ")})` : ""}
+        </Text>
+      </View>
+      {live.permissions.map((permission) => (
+        <View key={permission.id} style={[s.card, { borderColor: s.c.statusWarning }]}>
+          <Notice tone="warning" text={`The side agent asks permission: ${permission.title}`} />
+          <View style={s.row}>
+            <Button label="Allow" tone="primary" disabled={answering} onPress={() => void answer(permission.id, "allow")} />
+            <Button label="Deny" tone="danger" disabled={answering} onPress={() => void answer(permission.id, "deny")} />
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function Promote({ chat, onDone }: { chat: SideChat; onDone: (agentId: string) => void }) {
+  const s = useStyles();
+  const promote = useRpc(sidePromote);
+  const defaults = useDefaultLaunch(chat.parentAgentId);
+  const [options, setOptions] = useState<LaunchOptions>({ ...defaults, model: chat.model, thinkingOptionId: chat.thinkingOptionId });
+  const [prompt, setPrompt] = useState("");
+  const promoting = useMutation({ mutationFn: () => promote({ id: chat.id, prompt, ...options }), onSuccess: (r) => onDone(r.agentId) });
+  return (
+    <View style={s.card}>
+      <Text style={s.title}>Promote to a full session</Text>
+      <Text style={s.muted}>Starts a visible agent that receives this side chat's transcript. It is recorded in the fork tree.</Text>
+      <Field
+        multiline
+        value={prompt}
+        onChangeText={setPrompt}
+        label="Opening prompt"
+        placeholder="Continue from the attached side chat."
+      />
+      <LaunchOptionsEditor sourceAgentId={chat.parentAgentId} value={options} onChange={setOptions} />
+      <Button label="Promote" tone="primary" icon="ArrowUpRight" busy={promoting.isPending} onPress={() => promoting.mutate()} />
+      {promoting.error ? <Notice tone="danger" text={errorText(promoting.error)} /> : null}
+    </View>
+  );
+}

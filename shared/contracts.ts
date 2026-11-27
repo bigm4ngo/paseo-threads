@@ -1,0 +1,297 @@
+import { defineRpc, defineSettings, defineSubscription } from "@getpaseo/plugin";
+import { z } from "zod";
+
+// ---------- data ----------
+
+export const sideModeSchema = z.enum(["advice", "work"]);
+export type SideMode = z.infer<typeof sideModeSchema>;
+
+export const workspaceModeSchema = z.enum(["same", "worktree"]);
+
+export const sideMessageSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  text: z.string(),
+  at: z.number(),
+  error: z.string().optional(),
+});
+export type SideMessage = z.infer<typeof sideMessageSchema>;
+
+export const sideChatSchema = z.object({
+  id: z.string(),
+  parentAgentId: z.string(),
+  workspaceId: z.string(),
+  title: z.string(),
+  mode: sideModeSchema,
+  /** `provider/model`. */
+  model: z.string(),
+  thinkingOptionId: z.string().nullable(),
+  /** Live background agent; null once reaped. The transcript below survives. */
+  tempAgentId: z.string().nullable(),
+  messages: z.array(sideMessageSchema),
+  /** Prompts sent in the running turn, including steers. */
+  pending: z.array(z.string()),
+  lastActivityAt: z.number(),
+  promotedAgentId: z.string().nullable(),
+  mergedBackAt: z.number().nullable(),
+  createdAt: z.number(),
+});
+export type SideChat = z.infer<typeof sideChatSchema>;
+
+export const edgeKindSchema = z.enum(["fork", "branch", "edit-retry", "handoff", "promoted-side", "link"]);
+export type EdgeKind = z.infer<typeof edgeKindSchema>;
+
+export const edgeSchema = z.object({
+  id: z.string(),
+  kind: edgeKindSchema,
+  parentAgentId: z.string(),
+  childAgentId: z.string(),
+  /** Turns of history the child received. */
+  historyTurns: z.number().nullable(),
+  workspaceMode: workspaceModeSchema.nullable(),
+  fromModel: z.string().nullable(),
+  toModel: z.string().nullable(),
+  sourceSideChatId: z.string().nullable(),
+  mergedBackAt: z.number().nullable(),
+  createdAt: z.number(),
+});
+export type Edge = z.infer<typeof edgeSchema>;
+
+export const treeNodeSchema = z.object({
+  agentId: z.string(),
+  title: z.string(),
+  status: z.string(),
+  model: z.string(),
+  archived: z.boolean(),
+  missing: z.boolean(),
+  workspaceId: z.string().nullable(),
+  workspaceName: z.string().nullable(),
+  workspaceKind: z.string().nullable(),
+  cwd: z.string().nullable(),
+  sideChatCount: z.number(),
+});
+export type TreeNode = z.infer<typeof treeNodeSchema>;
+
+export const turnSchema = z.object({
+  n: z.number(),
+  userText: z.string(),
+  assistantText: z.string(),
+  tools: z.array(z.string()),
+  time: z.string().nullable(),
+});
+
+export const gitInfoSchema = z.object({
+  isRepo: z.boolean(),
+  branch: z.string().nullable(),
+  dirty: z.boolean().nullable(),
+});
+
+export const manifestSchema = z.object({
+  moves: z.array(z.string()),
+  staysBehind: z.array(z.string()),
+  warnings: z.array(z.string()),
+});
+
+export const turnRangeSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("all") }),
+  z.object({ kind: z.literal("last"), count: z.number().int().positive() }),
+  z.object({ kind: z.literal("custom"), turns: z.array(z.number().int().positive()) }),
+]);
+
+const launchTarget = {
+  model: z.string().min(1),
+  thinkingOptionId: z.string().nullable(),
+  workspaceMode: workspaceModeSchema,
+  /** Allow `same` while the source agent runs. */
+  allowWhileRunning: z.boolean().default(false),
+};
+
+const launched = z.object({ agentId: z.string(), workspaceId: z.string() });
+const ok = z.object({ ok: z.literal(true) });
+
+// ---------- side chats ----------
+
+export const sideList = defineRpc({
+  name: "side.list",
+  input: z.object({ parentAgentId: z.string() }),
+  output: z.object({ chats: z.array(sideChatSchema) }),
+});
+
+export const sideCreate = defineRpc({
+  name: "side.create",
+  input: z.object({
+    parentAgentId: z.string(),
+    mode: sideModeSchema,
+    question: z.string().optional(),
+    model: z.string().optional(),
+    thinkingOptionId: z.string().nullable().optional(),
+  }),
+  output: z.object({ chat: sideChatSchema }),
+});
+
+export const sideSend = defineRpc({
+  name: "side.send",
+  input: z.object({ id: z.string(), text: z.string().min(1) }),
+  output: z.object({ chat: sideChatSchema }),
+});
+
+export const sideStop = defineRpc({ name: "side.stop", input: z.object({ id: z.string() }), output: ok });
+
+export const sideUpdate = defineRpc({
+  name: "side.update",
+  input: z.object({
+    id: z.string(),
+    title: z.string().min(1).optional(),
+    mode: sideModeSchema.optional(),
+    model: z.string().optional(),
+    thinkingOptionId: z.string().nullable().optional(),
+  }),
+  output: z.object({ chat: sideChatSchema }),
+});
+
+export const sideDelete = defineRpc({ name: "side.delete", input: z.object({ id: z.string() }), output: ok });
+
+export const sidePromote = defineRpc({
+  name: "side.promote",
+  input: z.object({ id: z.string(), prompt: z.string(), ...launchTarget }),
+  output: launched,
+});
+
+// ---------- lineage ----------
+
+export const lineageTree = defineRpc({
+  name: "lineage.tree",
+  input: z.object({ agentId: z.string() }),
+  output: z.object({ rootAgentId: z.string(), nodes: z.array(treeNodeSchema), edges: z.array(edgeSchema) }),
+});
+
+export const lineageLink = defineRpc({
+  name: "lineage.link",
+  input: z.object({ parentAgentId: z.string(), childAgentId: z.string() }),
+  output: ok,
+});
+
+export const lineageUnlink = defineRpc({ name: "lineage.unlink", input: z.object({ edgeId: z.string() }), output: ok });
+
+// ---------- turns, branches, handoff ----------
+
+export const turnsList = defineRpc({
+  name: "turns.list",
+  input: z.object({ agentId: z.string() }),
+  output: z.object({ turns: z.array(turnSchema), running: z.boolean(), model: z.string(), git: gitInfoSchema }),
+});
+
+export const branchCreate = defineRpc({
+  name: "branch.create",
+  input: z.object({
+    sourceAgentId: z.string(),
+    kind: z.enum(["fork", "branch", "edit-retry"]),
+    /** History carried: turns 1..historyTurns. */
+    historyTurns: z.number().int().nonnegative(),
+    prompt: z.string().min(1),
+    ...launchTarget,
+  }),
+  output: launched,
+});
+
+export const handoffPreview = defineRpc({
+  name: "handoff.preview",
+  input: z.object({
+    sourceAgentId: z.string(),
+    range: turnRangeSchema,
+    model: z.string(),
+    workspaceMode: workspaceModeSchema,
+    nextInstruction: z.string(),
+  }),
+  output: z.object({ packet: z.string(), manifest: manifestSchema, running: z.boolean(), includedTurns: z.number() }),
+});
+
+export const handoffLaunch = defineRpc({
+  name: "handoff.launch",
+  input: z.object({
+    sourceAgentId: z.string(),
+    packet: z.string().min(1),
+    nextInstruction: z.string(),
+    includedTurns: z.number().int().nonnegative(),
+    ...launchTarget,
+  }),
+  output: launched,
+});
+
+// ---------- distill and merge-back ----------
+
+export const distill = defineRpc({
+  name: "distill",
+  input: z.object({
+    /** Agent whose workspace hosts the helper and whose model is the fallback. */
+    workspaceAgentId: z.string(),
+    purpose: z.enum(["merge-back", "handoff"]),
+    text: z.string().min(1),
+  }),
+  output: z.object({ text: z.string(), model: z.string() }),
+});
+
+export const mergeSourceSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("side"), id: z.string() }),
+  z.object({ kind: z.literal("edge"), id: z.string() }),
+]);
+export type MergeSource = z.infer<typeof mergeSourceSchema>;
+
+export const mergePrepare = defineRpc({
+  name: "merge.prepare",
+  input: z.object({ source: mergeSourceSchema }),
+  output: z.object({ parentAgentId: z.string(), text: z.string() }),
+});
+
+export const mergeSend = defineRpc({
+  name: "merge.send",
+  input: z.object({
+    source: mergeSourceSchema,
+    text: z.string().min(1),
+    /** `queue` waits for the parent's running turn; `steer` joins it. */
+    behavior: z.enum(["queue", "steer"]),
+  }),
+  output: z.object({ queued: z.boolean() }),
+});
+
+/** Marks a source merged after the user inserted or copied the text. */
+export const mergeMark = defineRpc({ name: "merge.mark", input: z.object({ source: mergeSourceSchema }), output: ok });
+
+// ---------- live updates ----------
+
+export const threadsEvents = defineSubscription({
+  name: "threads.events",
+  input: z.object({}),
+  event: z.object({ type: z.literal("changed"), agentIds: z.array(z.string()) }),
+});
+
+// ---------- settings ----------
+
+export const threadsSettings = defineSettings({
+  id: "threads",
+  scope: "host",
+  version: 1,
+  schema: z.object({
+    /** Parent messages given to a new side chat as context. */
+    contextMessages: z.number().int().min(0).max(100).default(8),
+    /** Archive an idle side-chat agent after this many minutes; 0 keeps it. */
+    idleMinutes: z.number().int().min(0).max(1440).default(15),
+    /** `provider/model` new side chats start on; empty uses the main chat's model. */
+    sideModel: z.string().default(""),
+    sideThinkingOptionId: z.string().default(""),
+    /** Create side-chat agents as children of the parent, so archiving the parent archives them. */
+    attachToParent: z.boolean().default(true),
+    /** `provider/model` for AI Distill; empty uses the source agent's model. */
+    distillModel: z.string().default(""),
+    distillThinkingOptionId: z.string().default(""),
+    /** Hide Paseo's own "Fork chat from here" button on desktop and web, so only Threads forks remain. */
+    hideNativeFork: z.boolean().default(false),
+  }),
+});
+
+/** Pushes display preferences to every connected app; the current value arrives first. */
+export const threadsDisplay = defineSubscription({
+  name: "threads.display",
+  input: z.object({}),
+  event: z.object({ hideNativeFork: z.boolean() }),
+});
+export type ThreadsSettings = z.infer<typeof threadsSettings.schema>;

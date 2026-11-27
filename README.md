@@ -1,0 +1,119 @@
+# paseo-threads
+
+Side chats, a fork tree with merge-back, edit & retry from any earlier turn, and cross-provider handoff for [Paseo](https://paseo.sh).
+
+This is a Paseo-native port of [dsh-threads](https://github.com/bigm4ngo/dsh-threads), a plugin for DeepSeek Harness (DSH). It keeps that plugin's features and workflows, reimplemented on `@getpaseo/plugin` with React Native UI, so it runs on desktop, web and mobile Paseo clients.
+
+## Requirements
+
+- Paseo `>=0.17.4` (daemon and app)
+- Git, only for the "new isolated git worktree" workspace mode
+
+## Install
+
+```bash
+# From a local checkout
+npm install
+paseo plugin install /absolute/path/to/paseo-threads
+```
+
+## Usage
+
+Open the **Threads** panel in the Explorer from any agent:
+
+- the **Threads** pill above the composer,
+- the Command Center (`Threads: Side chats`, `Fork tree`, `Edit & retry a turn`, `Hand off`),
+- or a slash command:
+
+| Command | What it does |
+| --- | --- |
+| `/btw [question]` | Opens Side Chats. With a question, starts a read-only **Advice** side chat. |
+| `/side [question]` | Same, in **Work** mode (the side agent may change files). |
+| `/fork [first prompt]` | Forks this agent with its full history into the same workspace and opens the Fork Tree. |
+| `/handoff [next instruction]` | Opens Handoff with the instruction pre-filled. |
+
+The panel has four tabs.
+
+### Side Chats
+
+Each side chat runs in a hidden **background agent** in the parent's workspace. When it starts, it receives the last N parent messages (configurable) as a text attachment. Advice mode picks the provider's plan or read-only mode when one exists and instructs the agent not to change state. Replies stream live. While a reply runs you can **Steer** it, **Stop** it, and answer the side agent's permission requests.
+
+- **Model and mode**: the side-chat composer has a model selector like the main composer's, covering every ready provider (provider tabs, each with its own search), a thinking level, and Advice/Work. A change applies from the next message, which starts a fresh side agent that receives the transcript so far. Providers without a plan or read-only mode, such as Pi, enforce Advice mode through instructions only.
+- **Composer**: the chat header and the composer stay on screen while the messages scroll. On desktop and web, Enter sends (or steers a running reply) and Ctrl+Enter or Shift+Enter adds a new line.
+- **Merge back**: edit the findings or condense them with **AI Distill**. Then **Insert into draft** (into the parent's composer), **Send to parent** (queue after its current turn, or steer into it), or **Copy**.
+- **Promote**: start a full, visible agent from the transcript in the same workspace or a new git worktree. It is recorded in the fork tree.
+
+Idle side agents are archived after a timeout (configurable), and their transcripts remain. Side agents left over from a crash are found by label and archived when the plugin starts.
+
+### Fork Tree
+
+A persistent lineage ledger of parent→child edges for `/fork`, turn branches, edit-retries, handoffs, promoted side chats, and agents linked with **Link existing agent**. Each node shows status, model, branch kind, side-chat count and workspace (worktrees are marked). Nodes open with one tap. **Merge back** on a child gathers what the child did after it branched, lets you edit or AI-distill it, and delivers it to the parent.
+
+### Turns
+
+Reads the agent's canonical timeline and lists its turns.
+
+- **Edit & Retry** on turn N: edit the prompt, then launch a new agent that carries turns 1 to N-1 as history.
+- **Branch here** on turn N: carry turns 1 to N and give a new prompt.
+
+Both let you pick the target model and thinking level, and the **same workspace** or a **new isolated git worktree**. Files on disk are never rewound.
+
+### Handoff
+
+Pick the turns to carry (**All**, **Last 5**, **Custom**), the target model and the workspace mode. The **Transfer Manifest** lists what *moves*, what *stays behind*, and any warnings. Edit the packet or condense it with **AI Distill**, then launch.
+
+### Workspace modes
+
+| Mode | Use it for | Behavior |
+| --- | --- | --- |
+| Same workspace | A sequential baton pass | Shares the directory, including uncommitted edits. Blocked while the source agent is running unless you choose **Run both anyway**. |
+| New isolated git worktree | Parallel work or experiments | Paseo creates a worktree on a new `threads/<kind>-<id>` branch from committed HEAD. Your checkout is untouched. |
+
+## Settings
+
+**Settings → Plugins → Threads** (host-scoped):
+
+| Setting | Default |
+| --- | --- |
+| Default side-chat model / thinking | same as the main chat |
+| Context from the main session | 8 messages |
+| Archive idle side-chat agents | after 15 minutes |
+| Attach side-chat agents to their parent | on |
+| AI Distill model / thinking | same as the source agent |
+| Hide Paseo's built-in Fork button (desktop and web) | off |
+
+## How it maps onto Paseo
+
+| dsh-threads | paseo-threads |
+| --- | --- |
+| Custom LLM streaming for side chats | A hidden background agent per side chat (`background: true`, labelled `paseo-threads.role=side`) |
+| Session fork at a sequence number | New agent with a structured `text` attachment holding turns 1..N |
+| Git worktree helper | `paseo.workspaces.create({ source: { kind: "worktree" } })` |
+| Insert into draft | `client.composers({ agentId }).insertText()` |
+| AI Distill LLM call | A background helper agent, archived in `finally` |
+| `~/.local/state/dsh-threads/state.json` | `$PASEO_HOME/plugin-data/paseo-threads/state.json` (atomic temp-file + rename writes) |
+| SSE events | A plugin subscription (`threads.events`) that refreshes open panels |
+
+Paseo also has a built-in **Fork chat from here** action on assistant messages. It is quick but does not record lineage, switch model, or support merge-back. To keep forks in one place, enable **Hide Paseo's built-in Fork button**. On desktop and web, `client/web.ts` then adds a CSS rule that hides the button by its internal `data-testid`. This is not a public Paseo API: if a release renames that ID, the native button reappears and nothing else breaks. Native iOS and Android have no equivalent.
+
+## Limits
+
+- History is carried as text: prompts, replies and tool names. Raw tool output, reasoning, images and provider session state are not carried.
+- The SDK has no turn-cancel call, so **Stop** reopens the side agent's session (`reload()`), which interrupts the turn.
+- A queued merge-back waits inside the plugin process. Reloading the plugin before the parent's turn ends drops it.
+- `/btw`, `/side`, `/fork` and `/handoff` take precedence over provider commands with the same name.
+
+## Development
+
+```bash
+npm install
+npm run typecheck
+npm test
+paseo plugin reload paseo-threads
+```
+
+Layout: `index.client.tsx` / `client/` (React Native UI), `index.server.ts` / `server/` (store, side-chat engine, lineage), `shared/` (Zod contracts and pure turn/manifest logic, unit-tested in `test/`).
+
+## License
+
+[MIT](LICENSE)

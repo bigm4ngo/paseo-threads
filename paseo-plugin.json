@@ -1,0 +1,9 @@
+{
+  "id": "paseo-threads",
+  "name": "Threads",
+  "description": "Side chats, fork tree with merge-back, edit & retry from any turn, and cross-provider handoff.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.17.4"
+  }
+}
