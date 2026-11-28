@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { threadsSettings, type ThreadsSettings } from "../shared/contracts";
+import { readOnlyModeId } from "../shared/modes";
 import { buildTurns, type TimelineEntryLike, type Turn, type WorkspaceMode } from "../shared/turns";
 import { ThreadsStore } from "./store";
 
@@ -80,13 +81,10 @@ export async function latestTurnText(paseo: PaseoApi, agentId: string, turnId?: 
     .join("\n\n");
 }
 
+/** The provider's read-only mode. Errors propagate: failing to list modes must not silently run unrestricted. */
 export async function pickReadOnlyMode(paseo: PaseoApi, provider: string): Promise<string | undefined> {
-  try {
-    const { modes } = await paseo.providers.listModes(provider);
-    return (modes ?? []).find((mode) => /plan|read|ask/i.test(`${mode.id} ${mode.label}`))?.id;
-  } catch {
-    return undefined;
-  }
+  const { modes } = await paseo.providers.listModes(provider);
+  return readOnlyModeId(modes);
 }
 
 // ---------- launching ----------

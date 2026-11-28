@@ -100,6 +100,7 @@ Paseo also has a built-in **Fork chat from here** action on assistant messages. 
 
 - History is carried as text: prompts, replies and tool names. Raw tool output, reasoning, images and provider session state are not carried.
 - The SDK has no turn-cancel call, so **Stop** reopens the side agent's session (`reload()`), which interrupts the turn.
+- Advice side chats and the AI Distill helper run in the provider's read-only mode (an exact match such as `plan`). Providers without one, such as Pi, are only instructed not to change files or use tools; the UI says so when this applies.
 - A queued merge-back waits inside the plugin process. Reloading the plugin before the parent's turn ends drops it.
 - `/btw`, `/side`, `/fork` and `/handoff` take precedence over provider commands with the same name.
 

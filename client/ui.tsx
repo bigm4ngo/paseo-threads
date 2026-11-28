@@ -6,6 +6,7 @@ import { createContext, useContext, useMemo, useState, type ReactNode } from "re
 import { Platform, Pressable, Text, View, type NativeSyntheticEvent, type TextInputKeyPressEventData, type TextInputProps } from "react-native";
 import { chatKeyAction, type ChatKey } from "../shared/keys";
 import { filterModels } from "../shared/models";
+import { readOnlyModeId } from "../shared/modes";
 
 export function makeStyles(theme: PluginTheme, compact: boolean) {
   const c = theme.colors;
@@ -220,6 +221,8 @@ export interface CatalogModel {
   label: string;
   provider: string;
   providerLabel: string;
+  /** Whether the provider has a mode that blocks writes; Advice is instructions-only without one. */
+  readOnly: boolean;
   thinking: { id: string; label: string }[];
 }
 
@@ -239,11 +242,19 @@ export function useCatalog() {
             label: model.label ?? model.id,
             provider: entry.provider,
             providerLabel: entry.label ?? entry.provider,
+            readOnly: readOnlyModeId(entry.modes) !== undefined,
             thinking: (model.thinkingOptions ?? []).map((o) => ({ id: o.id, label: o.label ?? o.id })),
           })),
         );
     },
   });
+}
+
+/** How Advice mode is enforced for a model, worded for the UI. */
+export function adviceLabel(catalog: CatalogModel[] | undefined, value: string) {
+  const found = catalog?.find((m) => m.value === value);
+  if (!found || found.readOnly) return "Advice, read-only";
+  return `Advice, not enforced: ${found.providerLabel} has no read-only mode, so the agent is only told not to change files`;
 }
 
 export function modelLabel(catalog: CatalogModel[] | undefined, value: string) {

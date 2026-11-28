@@ -25,6 +25,7 @@ import {
   Field,
   LaunchOptionsEditor,
   ModelPicker,
+  adviceLabel,
   Notice,
   errorText,
   modelLabel,
@@ -35,7 +36,7 @@ import {
 } from "./ui";
 
 const MODES = [
-  { value: "advice" as const, label: "Advice (read-only)" },
+  { value: "advice" as const, label: "Advice" },
   { value: "work" as const, label: "Work" },
 ];
 
@@ -49,6 +50,7 @@ export function SideChats(props: {
   const list = useRpc(sideList);
   const create = useRpc(sideCreate);
   const [newMode, setNewMode] = useState<SideMode>("advice");
+  const catalog = useCatalog();
   const parentModel = useDefaultLaunch(props.agentId);
   const configured = useSettings(threadsSettings);
   const sideModel = configured.status === "ready" ? configured.values.sideModel : "";
@@ -112,6 +114,9 @@ export function SideChats(props: {
               thinking={(newModel ?? defaultModel).thinking}
               onChange={(model, thinking) => setNewModel({ model, thinking })}
             />
+            {newMode === "advice" && adviceLabel(catalog.data, (newModel ?? defaultModel).model) !== "Advice, read-only" ? (
+              <Notice tone="warning" text={adviceLabel(catalog.data, (newModel ?? defaultModel).model)} />
+            ) : null}
             <ChatInput
               value={question}
               onChangeText={setQuestion}
@@ -218,7 +223,7 @@ function ChatView({
           {chat.promotedAgentId ? <Badge text="Promoted" tone="accent" /> : null}
         </View>
         <Text style={s.muted}>
-          {chat.mode === "advice" ? "Advice, read-only" : "Work"} · {modelLabel(catalog.data, chat.model)}
+          {chat.mode === "advice" ? adviceLabel(catalog.data, chat.model) : "Work"} · {modelLabel(catalog.data, chat.model)}
           {chat.tempAgentId ? "" : " · agent asleep, wakes on the next message"}
         </Text>
         <View style={s.row}>

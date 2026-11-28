@@ -21,6 +21,7 @@ import {
   launchAgent,
   loadAgent,
   modelOf,
+  pickReadOnlyMode,
   settings,
   store,
   textAttachment,
@@ -254,8 +255,11 @@ export async function runDistill(paseo: PaseoApi, input: RpcInput<typeof distill
   const thinkingOptionId = configured
     ? settings().distillThinkingOptionId || undefined
     : (source.thinkingOptionId ?? undefined);
+  // The material comes from other agents and may carry injected instructions, so the helper
+  // runs in the provider's read-only mode where one exists.
+  const modeId = await pickReadOnlyMode(paseo, model.split("/")[0] ?? model);
   const helper = await paseo.workspaces.ref(source.workspaceId).agents.create({
-    config: { provider: model, thinkingOptionId },
+    config: { provider: model, thinkingOptionId, modeId },
     title: "Threads: AI distill",
     background: true,
     labels: { [LABEL]: "distill" },

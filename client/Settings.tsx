@@ -64,7 +64,7 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
       </SettingsSection>
       <SettingsSection title="AI Distill">
         <SettingsCard>
-          <SettingsRow label="Model" hint="Used only by AI Distill, which condenses merge-back findings and handoff packets. Runs as a hidden helper agent that is archived when it finishes.">
+          <SettingsRow label="Model" hint="Used only by AI Distill, which condenses merge-back findings and handoff packets. Runs as a hidden helper agent in the provider's read-only mode, archived when it finishes. Providers without a read-only mode (such as Pi) are only told not to use tools.">
             <StylesProvider theme={theme} compact={layout.compact}>
               <ModelPicker
                 model={values.distillModel}
