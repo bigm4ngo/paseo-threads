@@ -8,11 +8,21 @@ export type SideMode = z.infer<typeof sideModeSchema>;
 
 export const workspaceModeSchema = z.enum(["same", "worktree"]);
 
+/** A file kept with a side chat. `file` is its stored name inside that chat's uploads folder. */
+export const attachmentRefSchema = z.object({
+  name: z.string(),
+  file: z.string(),
+  kind: z.enum(["image", "file"]),
+  mimeType: z.string(),
+});
+export type AttachmentRef = z.infer<typeof attachmentRefSchema>;
+
 export const sideMessageSchema = z.object({
   role: z.enum(["user", "assistant"]),
   text: z.string(),
   at: z.number(),
   error: z.string().optional(),
+  attachments: z.array(attachmentRefSchema).optional(),
 });
 export type SideMessage = z.infer<typeof sideMessageSchema>;
 
@@ -30,6 +40,8 @@ export const sideChatSchema = z.object({
   messages: z.array(sideMessageSchema),
   /** Prompts sent in the running turn, including steers. */
   pending: z.array(z.string()),
+  /** Attachments of each pending prompt, index-aligned with `pending`. Absent in older saved chats. */
+  pendingFiles: z.array(z.array(attachmentRefSchema)).optional(),
   lastActivityAt: z.number(),
   promotedAgentId: z.string().nullable(),
   mergedBackAt: z.number().nullable(),
@@ -140,6 +152,13 @@ export const sideSend = defineRpc({
   name: "side.send",
   input: z.object({ id: z.string(), text: z.string(), files: z.array(sideFileSchema).max(10).default([]) }),
   output: z.object({ chat: sideChatSchema }),
+});
+
+/** Contents of a file kept with a side chat, for showing it in the transcript. */
+export const sideFile = defineRpc({
+  name: "side.file",
+  input: z.object({ chatId: z.string(), file: z.string() }),
+  output: z.object({ mimeType: z.string(), data: z.string() }),
 });
 
 export const sideStop = defineRpc({ name: "side.stop", input: z.object({ id: z.string() }), output: ok });

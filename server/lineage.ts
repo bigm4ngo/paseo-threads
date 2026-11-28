@@ -10,6 +10,7 @@ import type {
   handoffPreview,
   mergeSend,
 } from "../shared/contracts";
+import { withAttachmentNote } from "../shared/files";
 import { buildHandoffPacket, buildManifest, formatMessages, formatTranscript, selectTurns } from "../shared/turns";
 import {
   LABEL,
@@ -293,9 +294,12 @@ async function resolveSource(source: MergeSource): Promise<{ parentAgentId: stri
 export async function prepareMerge(paseo: PaseoApi, source: MergeSource) {
   const { parentAgentId, chat, edge } = await resolveSource(source);
   if (chat) {
-    const messages = chat.messages.filter((m) => m.text.trim());
+    const messages = chat.messages
+      .filter((m) => m.text.trim() || m.attachments?.length)
+      .map((m) => ({ role: m.role, text: withAttachmentNote(m) }));
     return { parentAgentId, text: formatMessages(messages, `Findings from side chat "${chat.title}"`) };
   }
+
   const child = await loadAgent(paseo, edge!.childAgentId);
   // The child got its history as an attachment, so its own timeline holds only what it did after branching.
   // A linked agent has no such boundary and contributes everything.

@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { RpcInput } from "@getpaseo/plugin";
-import type { SideChat, sideCreate, sidePromote, sideUpdate } from "../shared/contracts";
-import { planFiles, type IncomingFile } from "../shared/files";
+import type { AttachmentRef, SideChat, sideCreate, sidePromote, sideUpdate } from "../shared/contracts";
+import { planFiles, withAttachmentNote, type IncomingFile } from "../shared/files";
 import { formatMessages, lastMessages } from "../shared/turns";
 import { defaultStateDir } from "./store";
 import {
@@ -49,32 +49,51 @@ async function archiveQuietly(paseo: PaseoApi, agentId: string | null) {
 const uploadsDir = (chatId: string) => path.join(defaultStateDir(), "uploads", chatId);
 
 /**
- * Images go to the model natively. Other files are saved in a private folder on this machine and the
- * agent gets their paths, so it can open PDFs, archives or code with its own file tools.
+ * Every attachment is kept in a private folder with the chat so the transcript can show it.
+ * Images also go to the model natively; other files reach the agent as paths it opens with its own tools.
  */
 async function prepareAttachments(chatId: string, files: readonly IncomingFile[]) {
   const planned = planFiles(files);
-  const images = planned.filter((f) => f.kind === "image").map((f) => ({ data: f.data, mimeType: f.mimeType }));
-  const saved: { name: string; file: string }[] = [];
-  for (const f of planned.filter((p) => p.kind === "file")) {
-    const dir = uploadsDir(chatId);
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    const file = path.join(dir, `${Date.now()}-${f.name}`);
-    await writeFile(file, Buffer.from(f.data, "base64"), { mode: 0o600 });
-    saved.push({ name: f.name, file });
+  const refs: AttachmentRef[] = [];
+  if (planned.length) await mkdir(uploadsDir(chatId), { recursive: true, mode: 0o700 });
+  for (const [index, f] of planned.entries()) {
+    const file = `${Date.now()}-${index}-${f.name}`;
+    await writeFile(path.join(uploadsDir(chatId), file), Buffer.from(f.data, "base64"), { mode: 0o600 });
+    refs.push({ name: f.name, file, kind: f.kind, mimeType: f.mimeType });
   }
-  const attachments = saved.length
+  const images = planned.filter((f) => f.kind === "image").map((f) => ({ data: f.data, mimeType: f.mimeType }));
+  const others = refs.filter((r) => r.kind === "file");
+  const attachments = others.length
     ? [
         textAttachment(
           "Attached files",
           "The user attached these files. They are saved on this machine; open them with your file tools:\n" +
-            saved.map((f) => `- ${f.name}: ${f.file}`).join("\n"),
+            others.map((r) => `- ${r.name}: ${path.join(uploadsDir(chatId), r.file)}`).join("\n"),
         ),
       ]
     : [];
-  // The transcript keeps a note of what was attached; the contents are not stored in it.
-  const note = planned.length ? `\n\n[Attached: ${planned.map((f) => f.name).join(", ")}]` : "";
-  return { images: images.length ? images : undefined, attachments, note };
+  return { images: images.length ? images : undefined, attachments, refs };
+}
+
+/** Contents of a file kept with a chat. Only files recorded on that chat's messages can be read. */
+export async function readChatFile(chatId: string, file: string) {
+  const chat = await store.getChat(chatId);
+  if (!chat) throw new Error("Side chat not found.");
+  const refs = [...chat.messages.flatMap((m) => m.attachments ?? []), ...(chat.pendingFiles ?? []).flat()];
+  const ref = refs.find((r) => r.file === file);
+  if (!ref || path.basename(ref.file) !== ref.file) throw new Error("Attachment not found.");
+  const data = await readFile(path.join(uploadsDir(chatId), ref.file));
+  return { mimeType: ref.mimeType, data: data.toString("base64") };
+}
+
+/** Moves the running turn's prompts, with their attachments, into the transcript. */
+function settlePending(c: SideChat, at: number) {
+  c.pending.forEach((prompt, i) => {
+    const attachments = c.pendingFiles?.[i];
+    c.messages.push({ role: "user", text: prompt, at, ...(attachments?.length ? { attachments } : {}) });
+  });
+  c.pending = [];
+  c.pendingFiles = [];
 }
 
 export async function createChat(paseo: PaseoApi, input: RpcInput<typeof sideCreate>): Promise<SideChat> {
@@ -141,7 +160,7 @@ async function startTempAgent(paseo: PaseoApi, chat: SideChat) {
       textAttachment("Main session context", formatMessages(context, `Recent messages from "${parent.title ?? "the main session"}"`)),
     );
   }
-  const earlier = chat.messages.filter((m) => m.text.trim());
+  const earlier = chat.messages.filter((m) => m.text.trim() || m.attachments?.length).map((m) => ({ role: m.role, text: withAttachmentNote(m) }));
   if (earlier.length) attachments.push(textAttachment("Side chat so far", formatMessages(earlier, "This side chat so far")));
   return { agent, attachments };
 }
@@ -151,13 +170,15 @@ export async function sendChat(paseo: PaseoApi, id: string, typed: string, files
   if (!chat) throw new Error("Side chat not found.");
   if (!typed.trim() && !files.length) throw new Error("Type a message or attach a file.");
   const text = typed.trim() || "Please look at the attached files.";
-  const { images, attachments, note } = await prepareAttachments(id, files);
-  const shown = `${text}${note}`;
+  const { images, attachments, refs } = await prepareAttachments(id, files);
 
   // Mid-turn: steer the running reply instead of queueing a new one.
   if (chat.pending.length && chat.tempAgentId) {
     await paseo.agents.ref(chat.tempAgentId).send(text, { activeTurnBehavior: "steer", images, attachments });
-    const updated = await store.updateChat(id, (c) => void c.pending.push(shown));
+    const updated = await store.updateChat(id, (c) => {
+      c.pendingFiles = [...(c.pendingFiles ?? c.pending.map(() => [])), refs];
+      c.pending.push(typed.trim());
+    });
     emitChange(chat.parentAgentId);
     return updated;
   }
@@ -168,9 +189,11 @@ export async function sendChat(paseo: PaseoApi, id: string, typed: string, files
     if (!live || live.agent.archivedAt) tempId = null;
   }
   await store.updateChat(id, (c) => {
-    c.pending = [shown];
+    // The transcript shows what was typed; an attachment-only message gets a stand-in prompt for the agent only.
+    c.pending = [typed.trim()];
+    c.pendingFiles = [refs];
     c.lastActivityAt = Date.now();
-    if (c.title === NEW_TITLE) c.title = titleFrom(text);
+    if (c.title === NEW_TITLE) c.title = titleFrom(typed.trim() || refs.map((r) => r.name).join(", "));
     if (!tempId) c.tempAgentId = null;
   });
   emitChange(chat.parentAgentId);
@@ -184,8 +207,8 @@ export async function sendChat(paseo: PaseoApi, id: string, typed: string, files
   } catch (error) {
     await store.updateChat(id, (c) => {
       const at = Date.now();
-      c.messages.push({ role: "user", text: shown, at }, { role: "assistant", text: "", at, error: errorText(error) });
-      c.pending = [];
+      settlePending(c, at);
+      c.messages.push({ role: "assistant", text: "", at, error: errorText(error) });
     });
     emitChange(chat.parentAgentId);
     throw error;
@@ -208,9 +231,8 @@ export async function recordTurn(
     outcome.kind === "failed" ? (outcome.error?.message ?? "The reply failed.") : outcome.kind === "canceled" ? "Stopped" : undefined;
   await store.updateChat(chat.id, (c) => {
     const at = Date.now();
-    for (const prompt of c.pending) c.messages.push({ role: "user", text: prompt, at });
+    settlePending(c, at);
     c.messages.push({ role: "assistant", text, at, ...(error ? { error } : {}) });
-    c.pending = [];
     c.lastActivityAt = at;
   });
   emitChange(chat.parentAgentId);
@@ -237,9 +259,8 @@ export async function reconcile(paseo: PaseoApi, id: string) {
   }
   await store.updateChat(id, (c) => {
     const at = Date.now();
-    for (const prompt of c.pending) c.messages.push({ role: "user", text: prompt, at });
+    settlePending(c, at);
     c.messages.push({ role: "assistant", text: "", at, error: "The side-chat agent went away before replying." });
-    c.pending = [];
     c.tempAgentId = null;
   });
   emitChange(chat.parentAgentId);
@@ -282,7 +303,7 @@ export async function promoteChat(paseo: PaseoApi, input: RpcInput<typeof sidePr
   if (!chat) throw new Error("Side chat not found.");
   const parent = await loadAgent(paseo, chat.parentAgentId);
   const transcript = formatMessages(
-    chat.messages.filter((m) => m.text.trim()),
+    chat.messages.filter((m) => m.text.trim() || m.attachments?.length).map((m) => ({ role: m.role, text: withAttachmentNote(m) })),
     `Side chat "${chat.title}" (started beside "${parent.title ?? "the main session"}")`,
   );
   const launched = await launchAgent(paseo, {

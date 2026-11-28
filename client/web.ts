@@ -26,7 +26,14 @@ interface Reader {
   onerror: (() => void) | null;
   readAsDataURL(file: BrowserFile): void;
 }
+interface PasteEvent {
+  target: { getAttribute?(name: string): string | null } | null;
+  clipboardData: { files: ArrayLike<BrowserFile>; getData(type: string): string } | null;
+  preventDefault(): void;
+}
 declare const document: {
+  addEventListener(name: "paste", fn: (event: PasteEvent) => void, capture: boolean): void;
+  removeEventListener(name: "paste", fn: (event: PasteEvent) => void, capture: boolean): void;
   head: { appendChild(node: StyleElement): void };
   getElementById(id: string): StyleElement | null;
   createElement(tag: "style"): StyleElement;
@@ -72,6 +79,31 @@ function readBase64(file: BrowserFile): Promise<string> {
   });
 }
 
+const toPicked = async (file: BrowserFile): Promise<PickedFile> => ({
+  name: file.name || "pasted-image.png",
+  mimeType: file.type || "application/octet-stream",
+  size: file.size,
+  data: await readBase64(file),
+});
+
+/**
+ * Calls `onFiles` with images (or copied files) pasted into the input whose testID is `testId`.
+ * React Native's TextInput has no paste event, so this listens on the page and checks the target.
+ */
+export function onPasteFiles(testId: string, onFiles: (files: PickedFile[]) => void, onError: (error: unknown) => void): () => void {
+  if (!canPickFiles) return () => undefined;
+  const handler = (event: PasteEvent) => {
+    if (event.target?.getAttribute?.("data-testid") !== testId) return;
+    const files = Array.from(event.clipboardData?.files ?? []);
+    if (!files.length) return;
+    // A screenshot has no text; keep the default paste when the clipboard also carries text.
+    if (!event.clipboardData?.getData("text/plain")) event.preventDefault();
+    Promise.all(files.map(toPicked)).then(onFiles, onError);
+  };
+  document.addEventListener("paste", handler, true);
+  return () => document.removeEventListener("paste", handler, true);
+}
+
 /** Opens the system file dialog. Resolves with the chosen files, or [] when cancelled. */
 export function pickFiles(): Promise<PickedFile[]> {
   if (!canPickFiles) return Promise.resolve([]);
@@ -83,15 +115,7 @@ export function pickFiles(): Promise<PickedFile[]> {
     input.addEventListener(
       "change",
       () => {
-        const files = Array.from(input.files ?? []);
-        Promise.all(
-          files.map(async (file) => ({
-            name: file.name,
-            mimeType: file.type || "application/octet-stream",
-            size: file.size,
-            data: await readBase64(file),
-          })),
-        ).then(resolve, reject);
+        Promise.all(Array.from(input.files ?? []).map(toPicked)).then(resolve, reject);
       },
       { once: true },
     );

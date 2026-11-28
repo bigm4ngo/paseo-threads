@@ -51,3 +51,9 @@ export function planFiles(files: readonly IncomingFile[]): PlannedFile[] {
   if (total > MAX_TOTAL_BYTES) throw new Error(`Attachments total more than ${MAX_TOTAL_BYTES / 1024 / 1024} MB.`);
   return planned;
 }
+
+/** Message text for agent transcripts: names what was attached, since the contents are not re-sent. */
+export function withAttachmentNote(message: { text: string; attachments?: readonly { name: string }[] }): string {
+  const names = message.attachments?.map((a) => a.name) ?? [];
+  return names.length ? `${message.text}\n\n[Attached: ${names.join(", ")}]` : message.text;
+}

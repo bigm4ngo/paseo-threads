@@ -3,16 +3,18 @@ import { usePaseo, useRpc, useSettings } from "@getpaseo/plugin/client";
 import { Icon, Markdown, ScrollView, StreamedText, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { Pressable, Text, View, type ScrollView as NativeScrollView } from "react-native";
+import { Image, Pressable, Text, View, type ScrollView as NativeScrollView } from "react-native";
 import {
   sideCreate,
   sideDelete,
+  sideFile,
   sideList,
   sidePromote,
   sideSend,
   sideStop,
   sideUpdate,
   threadsSettings,
+  type AttachmentRef,
   type SideChat,
   type SideMode,
 } from "../shared/contracts";
@@ -122,12 +124,14 @@ export function SideChats(props: {
             {newMode === "advice" && adviceLabel(catalog.data, (newModel ?? defaultModel).model) !== "Advice, read-only" ? (
               <Notice tone="warning" text={adviceLabel(catalog.data, (newModel ?? defaultModel).model)} />
             ) : null}
+            <AttachedFiles files={newFiles} onChange={setNewFiles} />
             <ChatInput
               value={question}
               onChangeText={setQuestion}
               onSubmit={() => (question.trim() || newFiles.length) && !creating.isPending && creating.mutate(question.trim())}
               placeholder="Ask a side question without touching the main session…"
               accessibilityLabel="Side question"
+              onPasteFiles={(pasted) => setNewFiles((prev) => [...prev, ...pasted])}
             />
             <View style={s.row}>
               <Button
@@ -141,7 +145,6 @@ export function SideChats(props: {
               <AttachButton files={newFiles} onChange={setNewFiles} />
               <Button label="Empty chat" onPress={() => creating.mutate(undefined)} disabled={creating.isPending} />
             </View>
-            <AttachedFiles files={newFiles} onChange={setNewFiles} />
             {creating.error ? <Notice tone="danger" text={errorText(creating.error)} /> : null}
           </View>
         </ScrollView>
@@ -171,23 +174,59 @@ function AttachButton({ files, onChange }: { files: PickedFile[]; onChange: (fil
   );
 }
 
+/** Square previews above the message box, like the main composer: image thumbnails, file tiles. */
 function AttachedFiles({ files, onChange }: { files: PickedFile[]; onChange: (files: PickedFile[]) => void }) {
   const s = useStyles();
   if (!files.length) return null;
   const tooBig = files.reduce((sum, f) => sum + f.size, 0) > MAX_TOTAL_BYTES || files.some((f) => f.size > MAX_FILE_BYTES);
+  const tile = { width: 56, height: 56, borderRadius: 8, borderWidth: 1, borderColor: s.c.border, backgroundColor: s.c.surface2 };
   return (
     <View style={{ gap: 6 }}>
-      <View style={s.row}>
-        {files.map((file, index) => (
-          <View key={`${file.name}-${index}`} style={[s.row, { gap: 4, paddingLeft: 8, borderRadius: 999, borderWidth: 1, borderColor: s.c.border, backgroundColor: s.c.surface2 }]}>
-            <Icon name={file.mimeType.startsWith("image/") ? "Image" : "File"} size={12} color={s.c.foregroundMuted} />
-            <Text style={{ color: s.c.foreground, fontSize: 12, maxWidth: 160 }} numberOfLines={1}>
-              {file.name}
-            </Text>
-            <Text style={s.muted}>{formatSize(file.size)}</Text>
-            <Button label="" tone="ghost" icon="X" accessibilityLabel={`Remove ${file.name}`} onPress={() => onChange(files.filter((_, i) => i !== index))} />
-          </View>
-        ))}
+      <View style={[s.row, { gap: 8 }]}>
+        {files.map((file, index) => {
+          const image = file.mimeType.startsWith("image/");
+          const extension = file.name.includes(".") ? file.name.split(".").pop()!.slice(0, 5).toUpperCase() : "FILE";
+          return (
+            <View
+              key={`${file.name}-${index}`}
+              accessible
+              accessibilityLabel={`${file.name}, ${formatSize(file.size)}`}
+              style={{ paddingTop: 6, paddingRight: 6 }}
+            >
+              {image ? (
+                <Image source={{ uri: `data:${file.mimeType};base64,${file.data}` }} style={tile} resizeMode="cover" />
+              ) : (
+                <View style={[tile, { alignItems: "center", justifyContent: "center", gap: 2, padding: 4 }]}>
+                  <Icon name="FileText" size={18} color={s.c.foregroundMuted} />
+                  <Text style={{ color: s.c.foregroundMuted, fontSize: 9, fontWeight: "600" }} numberOfLines={1}>
+                    {extension}
+                  </Text>
+                </View>
+              )}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Remove ${file.name}`}
+                onPress={() => onChange(files.filter((_, i) => i !== index))}
+                hitSlop={6}
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  right: 0,
+                  width: 18,
+                  height: 18,
+                  borderRadius: 9,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: s.c.surface1,
+                  borderWidth: 1,
+                  borderColor: s.c.border,
+                }}
+              >
+                <Icon name="X" size={10} color={s.c.foreground} />
+              </Pressable>
+            </View>
+          );
+        })}
       </View>
       {tooBig ? <Notice tone="warning" text="Each file can be up to 10 MB, and up to 20 MB in total per message." /> : null}
     </View>
@@ -315,12 +354,20 @@ function ChatView({
 
         {chat.messages.length === 0 && !busy ? <Text style={s.muted}>Ask a question below to start this side chat.</Text> : null}
         {chat.messages.map((message, index) => (
-          <Message key={index} role={message.role} text={message.text} error={message.error} onCopy={() => void copyText(message.text).then(() => toast.show("Copied"))} />
+          <Message
+            key={index}
+            role={message.role}
+            text={message.text}
+            error={message.error}
+            chatId={chat.id}
+            attachments={message.attachments}
+            onCopy={() => void copyText(message.text).then(() => toast.show("Copied"))}
+          />
         ))}
         {busy ? (
           <>
             {chat.pending.map((text, index) => (
-              <Message key={`p${index}`} role="user" text={text} />
+              <Message key={`p${index}`} role="user" text={text} chatId={chat.id} attachments={chat.pendingFiles?.[index]} />
             ))}
             <LiveReply tempAgentId={chat.tempAgentId} />
           </>
@@ -328,12 +375,14 @@ function ChatView({
       </ScrollView>
 
       <View style={[s.card, { margin: s.pad, marginTop: 0 }]}>
+        <AttachedFiles files={files} onChange={setFiles} />
         <ChatInput
           value={draft}
           onChangeText={setDraft}
           onSubmit={() => !sending.isPending && submit()}
           placeholder={busy ? "Steer the running reply…" : "Ask a follow-up…"}
           accessibilityLabel="Side chat message"
+          onPasteFiles={(pasted) => setFiles((prev) => [...prev, ...pasted])}
         />
         {/* Like the main composer's selector: applies from the next message, which starts a fresh side agent with this transcript. */}
         <ModelPicker
@@ -362,14 +411,20 @@ function ChatView({
             />
           </View>
         </View>
-        <AttachedFiles files={files} onChange={setFiles} />
         {error ? <Notice tone="danger" text={errorText(error)} /> : null}
       </View>
     </View>
   );
 }
 
-function Message(props: { role: "user" | "assistant"; text: string; error?: string; onCopy?: () => void }) {
+function Message(props: {
+  role: "user" | "assistant";
+  text: string;
+  error?: string;
+  onCopy?: () => void;
+  chatId?: string;
+  attachments?: AttachmentRef[];
+}) {
   const s = useStyles();
   const user = props.role === "user";
   return (
@@ -384,13 +439,59 @@ function Message(props: { role: "user" | "assistant"; text: string; error?: stri
         gap: 4,
       }}
     >
-      {user ? <Text style={s.text} selectable>{props.text}</Text> : props.text ? <Markdown>{props.text}</Markdown> : null}
+      {props.attachments?.length && props.chatId ? (
+        <View style={[s.row, { gap: 6 }]}>
+          {props.attachments.map((ref) => (
+            <SentAttachment key={ref.file} chatId={props.chatId!} attachment={ref} />
+          ))}
+        </View>
+      ) : null}
+      {user ? (
+        props.text ? <Text style={s.text} selectable>{props.text}</Text> : null
+      ) : props.text ? (
+        <Markdown>{props.text}</Markdown>
+      ) : null}
       {props.error ? <Notice tone={props.error === "Stopped" ? "info" : "danger"} text={props.error} /> : null}
       {!user && props.text && props.onCopy ? (
         <View style={{ alignSelf: "flex-start" }}>
           <Button label="Copy" tone="ghost" icon="Copy" onPress={props.onCopy} accessibilityLabel="Copy reply" />
         </View>
       ) : null}
+    </View>
+  );
+}
+
+/** An attachment shown inside a sent message, like the main chat: the picture itself, or a file tile. */
+function SentAttachment({ chatId, attachment }: { chatId: string; attachment: AttachmentRef }) {
+  const s = useStyles();
+  const readFile = useRpc(sideFile);
+  const image = attachment.kind === "image";
+  const content = useQuery({
+    queryKey: ["side-file", chatId, attachment.file],
+    queryFn: () => readFile({ chatId, file: attachment.file }),
+    enabled: image,
+    staleTime: Infinity,
+  });
+  if (image && content.data) {
+    return (
+      <Image
+        accessibilityLabel={attachment.name}
+        source={{ uri: `data:${content.data.mimeType};base64,${content.data.data}` }}
+        style={{ width: 160, height: 120, borderRadius: 8, borderWidth: 1, borderColor: s.c.border, backgroundColor: s.c.surface1 }}
+        resizeMode="cover"
+      />
+    );
+  }
+  return (
+    <View
+      accessible
+      accessibilityLabel={attachment.name}
+      style={[s.row, { gap: 6, paddingHorizontal: 8, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: s.c.border, backgroundColor: s.c.surface1, maxWidth: 220 }]}
+    >
+      <Icon name={image ? "Image" : "FileText"} size={14} color={s.c.foregroundMuted} />
+      <Text style={{ color: s.c.foreground, fontSize: 12, flexShrink: 1 }} numberOfLines={1}>
+        {content.isError ? `${attachment.name} (unavailable)` : attachment.name}
+      </Text>
     </View>
   );
 }

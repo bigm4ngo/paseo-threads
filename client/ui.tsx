@@ -1,12 +1,13 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useAgent, usePaseo } from "@getpaseo/plugin/client";
-import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, Text, View, type NativeSyntheticEvent, type TextInputKeyPressEventData, type TextInputProps } from "react-native";
 import { chatKeyAction, type ChatKey } from "../shared/keys";
 import { filterModels } from "../shared/models";
 import { readOnlyModeId } from "../shared/modes";
+import { onPasteFiles, type PickedFile } from "./web";
 
 export function makeStyles(theme: PluginTheme, compact: boolean) {
   const c = theme.colors;
@@ -158,8 +159,18 @@ export function ChatInput(props: {
   onSubmit: () => void;
   placeholder: string;
   accessibilityLabel: string;
+  /** Desktop and web: receives images or files pasted into the box. */
+  onPasteFiles?: (files: PickedFile[]) => void;
 }) {
   const [selection, setSelection] = useState({ start: 0, end: 0 });
+  const [testId] = useState(() => `paseo-threads-input-${Math.random().toString(36).slice(2)}`);
+  const toast = useToast();
+  const pasteRef = useRef(props.onPasteFiles);
+  pasteRef.current = props.onPasteFiles;
+  useEffect(
+    () => onPasteFiles(testId, (files) => pasteRef.current?.(files), (error) => toast.error(errorText(error))),
+    [testId, toast],
+  );
   // Set once to place the cursor after an inserted line break, then released so typing stays uncontrolled.
   const [cursor, setCursor] = useState<{ start: number; end: number } | undefined>();
   const onKeyPress = (event: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
@@ -179,8 +190,9 @@ export function ChatInput(props: {
       onChangeText={props.onChangeText}
       placeholder={props.placeholder}
       accessibilityLabel={props.accessibilityLabel}
-      accessibilityHint={Platform.OS === "web" ? "Enter sends. Ctrl+Enter adds a new line." : undefined}
+      accessibilityHint={Platform.OS === "web" ? "Enter sends. Ctrl+Enter adds a new line. Paste images to attach them." : undefined}
       onKeyPress={Platform.OS === "web" ? onKeyPress : undefined}
+      testID={testId}
       selection={cursor}
       onSelectionChange={(event) => {
         setSelection(event.nativeEvent.selection);

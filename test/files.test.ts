@@ -29,3 +29,10 @@ test("planFiles sorts images from files and enforces limits", () => {
   assert.throws(() => planFiles(Array.from({ length: 11 }, () => ({ name: "a", mimeType: "text/plain", data: "" }))), /at most 10/);
   assert.throws(() => planFiles([{ name: "x", mimeType: "text/plain", data: "not base64!" }]), /not valid base64/);
 });
+
+test("withAttachmentNote names attachments for agent transcripts only when there are some", async () => {
+  const { withAttachmentNote } = await import("../shared/files.ts");
+  assert.equal(withAttachmentNote({ text: "hi" }), "hi");
+  assert.equal(withAttachmentNote({ text: "hi", attachments: [] }), "hi");
+  assert.equal(withAttachmentNote({ text: "", attachments: [{ name: "a.png" }, { name: "b.pdf" }] }), "\n\n[Attached: a.png, b.pdf]");
+});

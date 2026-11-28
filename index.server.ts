@@ -14,6 +14,7 @@ import {
   sideDelete,
   sideList,
   sidePromote,
+  sideFile,
   sideSend,
   sideStop,
   sideUpdate,
@@ -40,6 +41,7 @@ import {
   createChat,
   deleteChat,
   promoteChat,
+  readChatFile,
   reapIdle,
   reapOrphans,
   recordTurn,
@@ -82,6 +84,7 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(sideCreate, async (input, { paseo }) => ({ chat: await createChat(paseo, input) }));
   server.handle(sideSend, async ({ id, text, files }, { paseo }) => ({ chat: await sendChat(paseo, id, text, files) }));
+  server.handle(sideFile, ({ chatId, file }) => readChatFile(chatId, file));
   server.handle(sideStop, async ({ id }, { paseo }) => {
     await stopChat(paseo, id);
     return { ok: true as const };
