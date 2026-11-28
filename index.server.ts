@@ -81,7 +81,7 @@ export default function contribute(server: PluginServerContext) {
     return { chats: chats.sort((a, b) => b.lastActivityAt - a.lastActivityAt) };
   });
   server.handle(sideCreate, async (input, { paseo }) => ({ chat: await createChat(paseo, input) }));
-  server.handle(sideSend, async ({ id, text }, { paseo }) => ({ chat: await sendChat(paseo, id, text) }));
+  server.handle(sideSend, async ({ id, text, files }, { paseo }) => ({ chat: await sendChat(paseo, id, text, files) }));
   server.handle(sideStop, async ({ id }, { paseo }) => {
     await stopChat(paseo, id);
     return { ok: true as const };

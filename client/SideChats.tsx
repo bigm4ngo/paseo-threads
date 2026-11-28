@@ -16,7 +16,9 @@ import {
   type SideChat,
   type SideMode,
 } from "../shared/contracts";
+import { MAX_FILE_BYTES, MAX_TOTAL_BYTES } from "../shared/files";
 import { MergeBack } from "./MergeBack";
+import { canPickFiles, pickFiles, type PickedFile } from "./web";
 import {
   Badge,
   Button,
@@ -60,6 +62,7 @@ export function SideChats(props: {
     : { model: parentModel.model, thinking: parentModel.thinkingOptionId };
   const [newModel, setNewModel] = useState<{ model: string; thinking: string | null } | null>(null);
   const [question, setQuestion] = useState("");
+  const [newFiles, setNewFiles] = useState<PickedFile[]>([]);
   const chats = useQuery({ queryKey: ["side", props.agentId], queryFn: () => list({ parentAgentId: props.agentId }) });
   const creating = useMutation({
     mutationFn: (q: string | undefined) =>
@@ -67,10 +70,12 @@ export function SideChats(props: {
         parentAgentId: props.agentId,
         mode: newMode,
         question: q,
+        files: q === undefined ? undefined : newFiles.map(toWire),
         ...(newModel ? { model: newModel.model, thinkingOptionId: newModel.thinking } : {}),
       }),
     onSuccess: ({ chat }) => {
       setQuestion("");
+      setNewFiles([]);
       props.onSelect(chat.id);
       void chats.refetch();
     },
@@ -120,7 +125,7 @@ export function SideChats(props: {
             <ChatInput
               value={question}
               onChangeText={setQuestion}
-              onSubmit={() => question.trim() && !creating.isPending && creating.mutate(question.trim())}
+              onSubmit={() => (question.trim() || newFiles.length) && !creating.isPending && creating.mutate(question.trim())}
               placeholder="Ask a side question without touching the main session…"
               accessibilityLabel="Side question"
             />
@@ -130,11 +135,13 @@ export function SideChats(props: {
                 tone="primary"
                 icon="Send"
                 busy={creating.isPending}
-                disabled={!question.trim()}
+                disabled={!question.trim() && !newFiles.length}
                 onPress={() => creating.mutate(question.trim())}
               />
+              <AttachButton files={newFiles} onChange={setNewFiles} />
               <Button label="Empty chat" onPress={() => creating.mutate(undefined)} disabled={creating.isPending} />
             </View>
+            <AttachedFiles files={newFiles} onChange={setNewFiles} />
             {creating.error ? <Notice tone="danger" text={errorText(creating.error)} /> : null}
           </View>
         </ScrollView>
@@ -142,6 +149,53 @@ export function SideChats(props: {
     </View>
   );
 }
+
+const toWire = ({ name, mimeType, data }: PickedFile) => ({ name, mimeType, data });
+
+/** Opens the system file dialog (desktop and web; plugins get no picker on iOS or Android). */
+function AttachButton({ files, onChange }: { files: PickedFile[]; onChange: (files: PickedFile[]) => void }) {
+  const toast = useToast();
+  if (!canPickFiles) return null;
+  return (
+    <Button
+      label="Attach"
+      icon="Paperclip"
+      accessibilityLabel="Attach files or images"
+      onPress={() =>
+        void pickFiles().then(
+          (picked) => picked.length && onChange([...files, ...picked]),
+          (error) => toast.error(errorText(error)),
+        )
+      }
+    />
+  );
+}
+
+function AttachedFiles({ files, onChange }: { files: PickedFile[]; onChange: (files: PickedFile[]) => void }) {
+  const s = useStyles();
+  if (!files.length) return null;
+  const tooBig = files.reduce((sum, f) => sum + f.size, 0) > MAX_TOTAL_BYTES || files.some((f) => f.size > MAX_FILE_BYTES);
+  return (
+    <View style={{ gap: 6 }}>
+      <View style={s.row}>
+        {files.map((file, index) => (
+          <View key={`${file.name}-${index}`} style={[s.row, { gap: 4, paddingLeft: 8, borderRadius: 999, borderWidth: 1, borderColor: s.c.border, backgroundColor: s.c.surface2 }]}>
+            <Icon name={file.mimeType.startsWith("image/") ? "Image" : "File"} size={12} color={s.c.foregroundMuted} />
+            <Text style={{ color: s.c.foreground, fontSize: 12, maxWidth: 160 }} numberOfLines={1}>
+              {file.name}
+            </Text>
+            <Text style={s.muted}>{formatSize(file.size)}</Text>
+            <Button label="" tone="ghost" icon="X" accessibilityLabel={`Remove ${file.name}`} onPress={() => onChange(files.filter((_, i) => i !== index))} />
+          </View>
+        ))}
+      </View>
+      {tooBig ? <Notice tone="warning" text="Each file can be up to 10 MB, and up to 20 MB in total per message." /> : null}
+    </View>
+  );
+}
+
+const formatSize = (bytes: number) =>
+  bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
 function ChatChip({ chat, selected, onPress }: { chat: SideChat; selected: boolean; onPress: () => void }) {
   const s = useStyles();
@@ -204,12 +258,16 @@ function ChatView({
     if (panel !== next) scroller.current?.scrollTo({ y: 0, animated: true });
   };
 
-  const sending = useMutation({ mutationFn: (text: string) => send({ id: chat.id, text }), onSuccess: () => setDraft("") });
+  const [files, setFiles] = useState<PickedFile[]>([]);
+  const sending = useMutation({
+    mutationFn: (text: string) => send({ id: chat.id, text, files: files.map(toWire) }),
+    onSuccess: () => (setDraft(""), setFiles([])),
+  });
   const stopping = useMutation({ mutationFn: () => stop({ id: chat.id }) });
   const updating = useMutation({ mutationFn: (patch: Parameters<typeof update>[0]) => update(patch) });
   const deleting = useMutation({ mutationFn: () => remove({ id: chat.id }), onSuccess: onDeleted });
 
-  const submit = () => draft.trim() && sending.mutate(draft.trim());
+  const submit = () => (draft.trim() || files.length) && sending.mutate(draft.trim());
   const error = sending.error ?? stopping.error ?? updating.error ?? deleting.error;
 
   return (
@@ -292,17 +350,19 @@ function ChatView({
             onChange={(mode) => updating.mutate({ id: chat.id, mode })}
           />
           <View style={s.row}>
+            <AttachButton files={files} onChange={setFiles} />
             {busy ? <Button label="Stop" icon="Square" busy={stopping.isPending} onPress={() => stopping.mutate()} /> : null}
             <Button
               label={busy ? "Steer" : "Send"}
               tone="primary"
               icon={busy ? "Navigation" : "Send"}
               busy={sending.isPending}
-              disabled={!draft.trim()}
+              disabled={!draft.trim() && !files.length}
               onPress={submit}
             />
           </View>
         </View>
+        <AttachedFiles files={files} onChange={setFiles} />
         {error ? <Notice tone="danger" text={errorText(error)} /> : null}
       </View>
     </View>

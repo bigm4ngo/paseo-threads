@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { RpcInput } from "@getpaseo/plugin";
 import type { SideChat, sideCreate, sidePromote, sideUpdate } from "../shared/contracts";
+import { planFiles, type IncomingFile } from "../shared/files";
 import { formatMessages, lastMessages } from "../shared/turns";
+import { defaultStateDir } from "./store";
 import {
   LABEL,
   emitChange,
@@ -42,6 +46,37 @@ async function archiveQuietly(paseo: PaseoApi, agentId: string | null) {
     .catch((error) => console.warn(`[paseo-threads] could not archive ${agentId}: ${errorText(error)}`));
 }
 
+const uploadsDir = (chatId: string) => path.join(defaultStateDir(), "uploads", chatId);
+
+/**
+ * Images go to the model natively. Other files are saved in a private folder on this machine and the
+ * agent gets their paths, so it can open PDFs, archives or code with its own file tools.
+ */
+async function prepareAttachments(chatId: string, files: readonly IncomingFile[]) {
+  const planned = planFiles(files);
+  const images = planned.filter((f) => f.kind === "image").map((f) => ({ data: f.data, mimeType: f.mimeType }));
+  const saved: { name: string; file: string }[] = [];
+  for (const f of planned.filter((p) => p.kind === "file")) {
+    const dir = uploadsDir(chatId);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const file = path.join(dir, `${Date.now()}-${f.name}`);
+    await writeFile(file, Buffer.from(f.data, "base64"), { mode: 0o600 });
+    saved.push({ name: f.name, file });
+  }
+  const attachments = saved.length
+    ? [
+        textAttachment(
+          "Attached files",
+          "The user attached these files. They are saved on this machine; open them with your file tools:\n" +
+            saved.map((f) => `- ${f.name}: ${f.file}`).join("\n"),
+        ),
+      ]
+    : [];
+  // The transcript keeps a note of what was attached; the contents are not stored in it.
+  const note = planned.length ? `\n\n[Attached: ${planned.map((f) => f.name).join(", ")}]` : "";
+  return { images: images.length ? images : undefined, attachments, note };
+}
+
 export async function createChat(paseo: PaseoApi, input: RpcInput<typeof sideCreate>): Promise<SideChat> {
   const parent = await loadAgent(paseo, input.parentAgentId);
   if (!parent.workspaceId) throw new Error("This agent is not in a workspace.");
@@ -69,7 +104,7 @@ export async function createChat(paseo: PaseoApi, input: RpcInput<typeof sideCre
   };
   await store.mutate((state) => void state.sideChats.push(chat));
   emitChange(parent.id);
-  return input.question ? sendChat(paseo, chat.id, input.question) : chat;
+  return input.question || input.files?.length ? sendChat(paseo, chat.id, input.question ?? "", input.files) : chat;
 }
 
 /** Creates the hidden agent that answers a side chat. It starts idle so its ID is stored before any turn ends. */
@@ -111,14 +146,18 @@ async function startTempAgent(paseo: PaseoApi, chat: SideChat) {
   return { agent, attachments };
 }
 
-export async function sendChat(paseo: PaseoApi, id: string, text: string): Promise<SideChat> {
+export async function sendChat(paseo: PaseoApi, id: string, typed: string, files: readonly IncomingFile[] = []): Promise<SideChat> {
   const chat = await store.getChat(id);
   if (!chat) throw new Error("Side chat not found.");
+  if (!typed.trim() && !files.length) throw new Error("Type a message or attach a file.");
+  const text = typed.trim() || "Please look at the attached files.";
+  const { images, attachments, note } = await prepareAttachments(id, files);
+  const shown = `${text}${note}`;
 
   // Mid-turn: steer the running reply instead of queueing a new one.
   if (chat.pending.length && chat.tempAgentId) {
-    await paseo.agents.ref(chat.tempAgentId).send(text, { activeTurnBehavior: "steer" });
-    const updated = await store.updateChat(id, (c) => void c.pending.push(text));
+    await paseo.agents.ref(chat.tempAgentId).send(text, { activeTurnBehavior: "steer", images, attachments });
+    const updated = await store.updateChat(id, (c) => void c.pending.push(shown));
     emitChange(chat.parentAgentId);
     return updated;
   }
@@ -129,7 +168,7 @@ export async function sendChat(paseo: PaseoApi, id: string, text: string): Promi
     if (!live || live.agent.archivedAt) tempId = null;
   }
   await store.updateChat(id, (c) => {
-    c.pending = [text];
+    c.pending = [shown];
     c.lastActivityAt = Date.now();
     if (c.title === NEW_TITLE) c.title = titleFrom(text);
     if (!tempId) c.tempAgentId = null;
@@ -137,15 +176,15 @@ export async function sendChat(paseo: PaseoApi, id: string, text: string): Promi
   emitChange(chat.parentAgentId);
   try {
     if (tempId) {
-      await paseo.agents.ref(tempId).send(text);
+      await paseo.agents.ref(tempId).send(text, { images, attachments });
     } else {
-      const { agent, attachments } = await startTempAgent(paseo, chat);
-      await agent.send(text, { attachments });
+      const started = await startTempAgent(paseo, chat);
+      await started.agent.send(text, { images, attachments: [...started.attachments, ...attachments] });
     }
   } catch (error) {
     await store.updateChat(id, (c) => {
       const at = Date.now();
-      c.messages.push({ role: "user", text, at }, { role: "assistant", text: "", at, error: errorText(error) });
+      c.messages.push({ role: "user", text: shown, at }, { role: "assistant", text: "", at, error: errorText(error) });
       c.pending = [];
     });
     emitChange(chat.parentAgentId);
@@ -234,6 +273,7 @@ export async function deleteChat(paseo: PaseoApi, id: string) {
   });
   if (!chat) return;
   await archiveQuietly(paseo, chat.tempAgentId);
+  await rm(uploadsDir(chat.id), { recursive: true, force: true });
   emitChange(chat.parentAgentId);
 }
 

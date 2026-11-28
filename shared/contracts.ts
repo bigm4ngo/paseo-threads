@@ -110,6 +110,13 @@ const ok = z.object({ ok: z.literal(true) });
 
 // ---------- side chats ----------
 
+/** An attachment as base64; validated and sorted on the daemon (see shared/files.ts). */
+export const sideFileSchema = z.object({
+  name: z.string().max(500),
+  mimeType: z.string().max(200),
+  data: z.string(),
+});
+
 export const sideList = defineRpc({
   name: "side.list",
   input: z.object({ parentAgentId: z.string() }),
@@ -122,6 +129,7 @@ export const sideCreate = defineRpc({
     parentAgentId: z.string(),
     mode: sideModeSchema,
     question: z.string().optional(),
+    files: z.array(sideFileSchema).max(10).optional(),
     model: z.string().optional(),
     thinkingOptionId: z.string().nullable().optional(),
   }),
@@ -130,7 +138,7 @@ export const sideCreate = defineRpc({
 
 export const sideSend = defineRpc({
   name: "side.send",
-  input: z.object({ id: z.string(), text: z.string().min(1) }),
+  input: z.object({ id: z.string(), text: z.string(), files: z.array(sideFileSchema).max(10).default([]) }),
   output: z.object({ chat: sideChatSchema }),
 });
 

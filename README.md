@@ -40,6 +40,7 @@ Each side chat runs in a hidden **background agent** in the parent's workspace. 
 
 - **Model and mode**: the side-chat composer has a model selector like the main composer's, covering every ready provider (provider tabs, each with its own search), a thinking level, and Advice/Work. A change applies from the next message, which starts a fresh side agent that receives the transcript so far. Providers without a plan or read-only mode, such as Pi, enforce Advice mode through instructions only.
 - **Composer**: the chat header and the composer stay on screen while the messages scroll. On desktop and web, Enter sends (or steers a running reply) and Ctrl+Enter or Shift+Enter adds a new line.
+- **Attachments**: on desktop and web, **Attach** adds files and images (up to 10 MB each, 20 MB per message). PNG, JPEG, GIF and WebP images go to the model as images. Other files are saved in a private folder, `$PASEO_HOME/plugin-data/paseo-threads/uploads/<chat>/`, and the side agent opens them with its file tools. Deleting the chat deletes its uploads. Paseo gives plugins no file picker on iOS or Android, so the button is hidden there.
 - **Merge back**: edit the findings or condense them with **AI Distill**. Then **Insert into draft** (into the parent's composer), **Send to parent** (queue after its current turn, or steer into it), or **Copy**.
 - **Promote**: start a full, visible agent from the transcript in the same workspace or a new git worktree. It is recorded in the fork tree.
 
