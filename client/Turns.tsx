@@ -30,7 +30,11 @@ export function Turns({ agentId, navigation }: { agentId: string; navigation: Pl
         <View key={turn.n} style={s.card}>
           <View style={s.row}>
             <Text style={s.label}>Turn {turn.n}</Text>
-            {turn.tools.length ? <Text style={s.muted}>{turn.tools.length} tool calls</Text> : null}
+            {turn.tools.length ? (
+              <Text style={s.muted}>
+                {turn.tools.length} tool call{turn.tools.length === 1 ? "" : "s"}
+              </Text>
+            ) : null}
           </View>
           <Text style={s.text} numberOfLines={edit?.n === turn.n ? undefined : 4} selectable>
             {turn.userText || "(empty prompt)"}
@@ -92,7 +96,11 @@ function BranchEditor(props: {
         onKeyPress={(e) => e.nativeEvent.key === "Escape" && props.onCancel()}
       />
       <Text style={s.muted}>
-        {historyTurns === 0 ? "Starts fresh, with no earlier history." : `Carries turns 1-${historyTurns} as a history attachment.`}
+        {historyTurns === 0
+          ? "Starts fresh, with no earlier history."
+          : historyTurns === 1
+            ? "Carries turn 1 as a history attachment."
+            : `Carries turns 1-${historyTurns} as a history attachment.`}
       </Text>
       <LaunchOptionsEditor sourceAgentId={props.agentId} value={effective} onChange={setOptions} />
       <View style={s.row}>

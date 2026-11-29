@@ -8,6 +8,11 @@ export const MAX_FILES = 10;
 /** Image types every vision-capable provider accepts; anything else is saved as a file. */
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
+/** Whether a MIME type is sent to the model as a native image (also rendered as a thumbnail). */
+export function isImageType(mimeType: string): boolean {
+  return IMAGE_TYPES.has(mimeType.toLowerCase());
+}
+
 export interface IncomingFile {
   name: string;
   mimeType: string;
@@ -44,7 +49,7 @@ export function planFiles(files: readonly IncomingFile[]): PlannedFile[] {
     const bytes = base64Bytes(file.data);
     const name = safeFileName(file.name);
     if (bytes > MAX_FILE_BYTES) throw new Error(`${name} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.`);
-    const kind: PlannedFile["kind"] = IMAGE_TYPES.has(file.mimeType.toLowerCase()) ? "image" : "file";
+    const kind: PlannedFile["kind"] = isImageType(file.mimeType) ? "image" : "file";
     return { name, mimeType: file.mimeType, data: file.data, bytes, kind };
   });
   const total = planned.reduce((sum, file) => sum + file.bytes, 0);

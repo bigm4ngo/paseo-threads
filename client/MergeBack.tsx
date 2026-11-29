@@ -15,7 +15,10 @@ export function MergeBack({ source, onClose }: { source: MergeSource; onClose: (
   const send = useRpc(mergeSend);
   const markMerged = useRpc(mergeMark);
   const [text, setText] = useState("");
+  const [edited, setEdited] = useState(false);
   const [behavior, setBehavior] = useState<"queue" | "steer">("queue");
+
+  useEffect(() => setEdited(false), [source.kind, source.id]);
 
   const prepared = useQuery({
     queryKey: ["merge-prepare", source.kind, source.id],
@@ -23,14 +26,14 @@ export function MergeBack({ source, onClose }: { source: MergeSource; onClose: (
     staleTime: Infinity,
   });
   useEffect(() => {
-    if (prepared.data) setText(prepared.data.text);
-  }, [prepared.data]);
+    if (prepared.data && !edited) setText(prepared.data.text);
+  }, [prepared.data, edited]);
   const parentAgentId = prepared.data?.parentAgentId ?? "";
   const [composer] = useComposers({ agentId: parentAgentId });
 
   const distilling = useMutation({
     mutationFn: () => runDistill({ workspaceAgentId: parentAgentId, purpose: "merge-back", text }),
-    onSuccess: (result) => setText(result.text),
+    onSuccess: (result) => (setText(result.text), setEdited(true)),
   });
   const sending = useMutation({
     mutationFn: () => send({ source, text, behavior }),
@@ -44,7 +47,11 @@ export function MergeBack({ source, onClose }: { source: MergeSource; onClose: (
     if (!composer) return;
     const separator = composer.prompt.trim() ? "\n\n" : "";
     composer.insertText(`${separator}${text}`);
-    await markMerged({ source });
+    try {
+      await markMerged({ source });
+    } catch (e) {
+      toast.error(errorText(e));
+    }
     onClose();
     await composer.focus().catch(() => undefined);
   }
@@ -71,7 +78,7 @@ export function MergeBack({ source, onClose }: { source: MergeSource; onClose: (
       <Field
         multiline
         value={text}
-        onChangeText={setText}
+        onChangeText={(v) => (setText(v), setEdited(true))}
         placeholder="Review or edit the findings to send back to the parent…"
         accessibilityLabel="Findings to merge back"
         style={{ minHeight: s.compact ? 140 : 200 }}

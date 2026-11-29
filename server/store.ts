@@ -56,10 +56,10 @@ export class ThreadsStore {
   }
 
   private async save(state: State): Promise<void> {
-    await mkdir(this.dir, { recursive: true });
+    await mkdir(this.dir, { recursive: true, mode: 0o700 });
     const tmp = path.join(this.dir, `.state.${process.pid}.${randomUUID()}.tmp`);
     try {
-      await writeFile(tmp, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+      await writeFile(tmp, `${JSON.stringify(state, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
       await rename(tmp, this.file);
     } catch (error) {
       await rm(tmp, { force: true }).catch(() => undefined);

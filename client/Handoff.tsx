@@ -2,7 +2,7 @@ import type { PluginAgentPanelProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Platform, Pressable, Text, View } from "react-native";
 import { distill, handoffLaunch, handoffPreview, turnsList } from "../shared/contracts";
 import type { TurnRange } from "../shared/turns";
 import { Button, Choice, Field, LaunchOptionsEditor, Notice, errorText, useDefaultLaunch, useStyles } from "./ui";
@@ -157,7 +157,7 @@ export function Handoff(props: {
           onChangeText={(v) => (setPacket(v), setEdited(true))}
           placeholder="Handoff packet preview…"
           accessibilityLabel="Handoff packet"
-          style={{ minHeight: s.compact ? 160 : 240, fontFamily: "monospace", fontSize: 12 }}
+          style={{ minHeight: s.compact ? 160 : 240, fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 12 }}
         />
         <View style={s.row}>
           <Button

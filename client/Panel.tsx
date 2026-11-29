@@ -42,7 +42,11 @@ function PanelBody({ params, tab, navigation }: PluginAgentPanelProps) {
   const queryClient = useQueryClient();
 
   // Any change on the daemon (a turn ended, a branch launched) refreshes what is on screen.
-  useSubscription(threadsEvents, {}, () => void queryClient.invalidateQueries());
+  useSubscription(threadsEvents, {}, () => {
+    void queryClient.invalidateQueries({ queryKey: ["side"] });
+    void queryClient.invalidateQueries({ queryKey: ["tree"] });
+    void queryClient.invalidateQueries({ queryKey: ["turns"] });
+  });
 
   useIntent(agentId, (intent) => {
     if (intent.handoffInstruction !== undefined) setHandoffInstruction(intent.handoffInstruction);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -23,8 +23,9 @@ const chat = (id: string): SideChat => ({
   createdAt: 0,
 });
 
-test("concurrent mutations all persist and survive a reload", async () => {
+test("concurrent mutations all persist and survive a reload", async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), "threads-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
   const store = new ThreadsStore(dir);
   await Promise.all(
     Array.from({ length: 20 }, (_, i) => store.mutate((s) => void s.sideChats.push(chat(`c${i}`)))),
@@ -46,8 +47,10 @@ test("concurrent mutations all persist and survive a reload", async () => {
   assert.deepEqual(await readdir(dir), ["state.json"]);
 });
 
-test("reads return copies and updateChat rejects unknown chats", async () => {
-  const store = new ThreadsStore(await mkdtemp(path.join(tmpdir(), "threads-")));
+test("reads return copies and updateChat rejects unknown chats", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "threads-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = new ThreadsStore(dir);
   await store.mutate((s) => void s.sideChats.push(chat("x")));
   const copy = await store.getChat("x");
   copy!.title = "changed";
@@ -57,8 +60,9 @@ test("reads return copies and updateChat rejects unknown chats", async () => {
   assert.deepEqual(updated.pending, ["hi"]);
 });
 
-test("a corrupt state file is moved aside, not overwritten", async () => {
+test("a corrupt state file is moved aside, not overwritten", async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), "threads-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
   await writeFile(path.join(dir, "state.json"), "{not json", "utf8");
   const store = new ThreadsStore(dir);
   const origError = console.error;

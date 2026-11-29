@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { RpcInput } from "@getpaseo/plugin";
 import type {
   Edge,
@@ -101,22 +102,25 @@ export async function tree(paseo: PaseoApi, agentId: string) {
 export async function link(paseo: PaseoApi, parentAgentId: string, childAgentId: string) {
   if (parentAgentId === childAgentId) throw new Error("An agent cannot be its own child.");
   const [parent, child] = await Promise.all([loadAgent(paseo, parentAgentId), loadAgent(paseo, childAgentId)]);
-  await store.read((s) => {
+  await store.mutate((s) => {
     if (s.edges.some((e) => e.childAgentId === childAgentId)) throw new Error("That agent already has a parent in the tree.");
     // Walking up from the parent must not reach the child, or the link would make a cycle.
     for (let at: string | undefined = parentAgentId; at; at = s.edges.find((e) => e.childAgentId === at)?.parentAgentId) {
       if (at === childAgentId) throw new Error("That link would make a cycle.");
     }
-  });
-  await store.addEdge({
-    kind: "link",
-    parentAgentId,
-    childAgentId,
-    historyTurns: null,
-    workspaceMode: null,
-    fromModel: modelOf(parent),
-    toModel: modelOf(child),
-    sourceSideChatId: null,
+    s.edges.push({
+      id: randomUUID(),
+      kind: "link",
+      parentAgentId,
+      childAgentId,
+      historyTurns: null,
+      workspaceMode: null,
+      fromModel: modelOf(parent),
+      toModel: modelOf(child),
+      sourceSideChatId: null,
+      mergedBackAt: null,
+      createdAt: Date.now(),
+    });
   });
   emitChange(parentAgentId, childAgentId);
 }
@@ -150,7 +154,7 @@ export async function createBranch(paseo: PaseoApi, input: RpcInput<typeof branc
   const attachments = history.length
     ? [
         textAttachment(
-          `History: turns 1-${history.length} of "${sourceTitle}"`,
+          history.length === 1 ? `History: turn 1 of "${sourceTitle}"` : `History: turns 1-${history.length} of "${sourceTitle}"`,
           `${historyNote}\n\n${formatTranscript(history, `Conversation from "${sourceTitle}"`)}`,
         ),
       ]

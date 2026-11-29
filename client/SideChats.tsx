@@ -18,7 +18,7 @@ import {
   type SideChat,
   type SideMode,
 } from "../shared/contracts";
-import { MAX_FILE_BYTES, MAX_TOTAL_BYTES } from "../shared/files";
+import { MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, isImageType } from "../shared/files";
 import { MergeBack } from "./MergeBack";
 import { canPickFiles, pickFiles, type PickedFile } from "./web";
 import {
@@ -178,13 +178,14 @@ function AttachButton({ files, onChange }: { files: PickedFile[]; onChange: (fil
 function AttachedFiles({ files, onChange }: { files: PickedFile[]; onChange: (files: PickedFile[]) => void }) {
   const s = useStyles();
   if (!files.length) return null;
+  const tooMany = files.length > MAX_FILES;
   const tooBig = files.reduce((sum, f) => sum + f.size, 0) > MAX_TOTAL_BYTES || files.some((f) => f.size > MAX_FILE_BYTES);
   const tile = { width: 56, height: 56, borderRadius: 8, borderWidth: 1, borderColor: s.c.border, backgroundColor: s.c.surface2 };
   return (
     <View style={{ gap: 6 }}>
       <View style={[s.row, { gap: 8 }]}>
         {files.map((file, index) => {
-          const image = file.mimeType.startsWith("image/");
+          const image = isImageType(file.mimeType);
           const extension = file.name.includes(".") ? file.name.split(".").pop()!.slice(0, 5).toUpperCase() : "FILE";
           return (
             <View
@@ -228,6 +229,7 @@ function AttachedFiles({ files, onChange }: { files: PickedFile[]; onChange: (fi
           );
         })}
       </View>
+      {tooMany ? <Notice tone="warning" text={`Attach at most ${MAX_FILES} files per message.`} /> : null}
       {tooBig ? <Notice tone="warning" text="Each file can be up to 10 MB, and up to 20 MB in total per message." /> : null}
     </View>
   );
@@ -361,7 +363,7 @@ function ChatView({
             error={message.error}
             chatId={chat.id}
             attachments={message.attachments}
-            onCopy={() => void copyText(message.text).then(() => toast.show("Copied"))}
+            onCopy={() => void copyText(message.text).then(() => toast.show("Copied"), () => toast.error("Could not copy."))}
           />
         ))}
         {busy ? (

@@ -189,7 +189,7 @@ export async function sendChat(paseo: PaseoApi, id: string, typed: string, files
     const live = await paseo.agents.ref(tempId).refresh().catch(() => null);
     if (!live || live.agent.archivedAt) tempId = null;
   }
-  await store.updateChat(id, (c) => {
+  const current = await store.updateChat(id, (c) => {
     // The transcript shows what was typed; an attachment-only message gets a stand-in prompt for the agent only.
     c.pending = [typed.trim()];
     c.pendingFiles = [refs];
@@ -202,7 +202,7 @@ export async function sendChat(paseo: PaseoApi, id: string, typed: string, files
     if (tempId) {
       await paseo.agents.ref(tempId).send(text, { images, attachments });
     } else {
-      const started = await startTempAgent(paseo, chat);
+      const started = await startTempAgent(paseo, current);
       await started.agent.send(text, { images, attachments: [...started.attachments, ...attachments] });
     }
   } catch (error) {
@@ -230,13 +230,17 @@ export async function recordTurn(
   const text = await latestTurnText(paseo, tempAgentId, turnId).catch(() => "");
   const error =
     outcome.kind === "failed" ? (outcome.error?.message ?? "The reply failed.") : outcome.kind === "canceled" ? "Stopped" : undefined;
-  await store.updateChat(chat.id, (c) => {
+  let recorded = false;
+  await store.mutate((s) => {
+    const c = s.sideChats.find((x) => x.id === chat.id);
+    if (!c || !c.pending.length) return;
+    recorded = true;
     const at = Date.now();
     settlePending(c, at);
     c.messages.push({ role: "assistant", text, at, ...(error ? { error } : {}) });
     c.lastActivityAt = at;
   });
-  emitChange(chat.parentAgentId);
+  if (recorded) emitChange(chat.parentAgentId);
 }
 
 export async function stopChat(paseo: PaseoApi, id: string) {
@@ -258,13 +262,17 @@ export async function reconcile(paseo: PaseoApi, id: string) {
     await recordTurn(paseo, live.agent.id, null, { kind: "completed" });
     return;
   }
-  await store.updateChat(id, (c) => {
+  let reconciled = false;
+  await store.mutate((s) => {
+    const c = s.sideChats.find((x) => x.id === id);
+    if (!c || !c.pending.length) return;
+    reconciled = true;
     const at = Date.now();
     settlePending(c, at);
     c.messages.push({ role: "assistant", text: "", at, error: "The side-chat agent went away before replying." });
     c.tempAgentId = null;
   });
-  emitChange(chat.parentAgentId);
+  if (reconciled) emitChange(chat.parentAgentId);
 }
 
 export async function updateChat(paseo: PaseoApi, input: RpcInput<typeof sideUpdate>): Promise<SideChat> {

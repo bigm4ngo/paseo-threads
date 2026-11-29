@@ -1,6 +1,6 @@
 import type { PluginAgentPanelProps } from "@getpaseo/plugin/client";
 import { useAgent, useAgents, useRpc } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
+import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -91,6 +91,7 @@ function NodeRow(props: {
   onMerge?: () => void;
 }) {
   const s = useStyles();
+  const toast = useToast();
   const catalog = useCatalog();
   const unlink = useRpc(lineageUnlink);
   const { node, edge } = props;
@@ -130,7 +131,14 @@ function NodeRow(props: {
       <View style={s.row}>
         {!props.current && !node.missing ? <Button label="Open" icon="ExternalLink" onPress={props.onOpen} /> : null}
         {props.onMerge && !node.missing ? <Button label="Merge back" icon="GitMerge" onPress={props.onMerge} /> : null}
-        {edge ? <Button label="Unlink" tone="ghost" icon="Unlink" onPress={() => void unlink({ edgeId: edge.id })} /> : null}
+        {edge ? (
+          <Button
+            label="Unlink"
+            tone="ghost"
+            icon="Unlink"
+            onPress={() => void unlink({ edgeId: edge.id }).catch((e) => toast.error(errorText(e)))}
+          />
+        ) : null}
       </View>
     </View>
   );
