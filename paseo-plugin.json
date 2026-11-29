@@ -3,7 +3,7 @@
   "name": "Threads",
   "description": "Side chats, a fork tree with merge-back, edit and retry from any turn, and cross-provider handoff.",
   "icon": "assets/icon.png",
-  "media": [],
+  "media": ["assets/screenshot-side-chats.png", "assets/screenshot-fork-tree.png", "assets/screenshot-handoff.png"],
   "translations": {
     "zh-CN": {
       "name": "对话线程",

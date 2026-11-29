@@ -6,6 +6,13 @@ Side chats, a fork tree with merge-back, edit & retry from any earlier turn, and
 
 This is a Paseo-native port of [dsh-threads](https://github.com/bigm4ngo/dsh-threads), a plugin for DeepSeek Harness (DSH). It keeps that plugin's features and workflows, reimplemented on `@getpaseo/plugin` with React Native UI, so it runs on desktop, web and mobile Paseo clients.
 
+![A side chat reads an attached receipt and finds the extra cent, while the main chat stays untouched](assets/screenshot-side-chats.png)
+
+<p align="center">
+  <img src="assets/screenshot-fork-tree.png" width="49%" alt="Fork tree with an edit-and-retry branch, a fork and a handoff">
+  <img src="assets/screenshot-handoff.png" width="49%" alt="Handoff transfer manifest showing what moves and what stays behind">
+</p>
+
 ## Requirements
 
 - Paseo `>=0.17.4` (daemon and app)
@@ -137,7 +144,7 @@ Layout:
 - `index.client.tsx`, `client/`: React Native UI (panel, tabs, settings). `client/web.ts` is the only module that touches the DOM, and every export there is gated to web.
 - `index.server.ts`, `server/`: the JSON store, the side-chat engine and lineage (branch, handoff, distill, merge-back).
 - `shared/`: Zod RPC contracts and pure logic (turn slicing, manifests, attachment validation, key handling), unit-tested in `test/`.
-- `assets/`: the app icon (`icon.svg` is the source of `icon.png`).
+- `assets/`: the app icon (`icon.svg` is the source of `icon.png`) and the listing screenshots, taken with sample data.
 
 ## License
 

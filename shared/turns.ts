@@ -123,8 +123,8 @@ export function buildManifest(input: ManifestInput): Manifest {
   const toolCount = input.selected.reduce((sum, turn) => sum + turn.tools.length, 0);
   const omitted = input.turns.length - input.selected.length;
   const moves = [
-    `${input.selected.length} of ${input.turns.length} turns (user prompts and assistant replies)`,
-    `${toolCount} tool-call digests (name and target only)`,
+    `${input.selected.length} of ${input.turns.length} ${input.turns.length === 1 ? "turn" : "turns"} (user prompts and assistant replies)`,
+    `${toolCount} tool-call ${toolCount === 1 ? "digest" : "digests"} (name and target only)`,
     input.workspaceMode === "same"
       ? "The working directory as it is now, including uncommitted edits"
       : "Committed HEAD, checked out in a new git worktree",

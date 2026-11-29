@@ -123,7 +123,7 @@ function NodeRow(props: {
           <Text style={[s.muted, { flex: 1 }]} numberOfLines={1}>
             {node.workspaceName ?? ""}
             {node.workspaceKind === "worktree" ? " · worktree" : ""}
-            {edge?.historyTurns != null ? ` · ${edge.historyTurns} turns carried` : ""}
+            {edge?.historyTurns != null ? ` · ${edge.historyTurns} ${edge.historyTurns === 1 ? "turn" : "turns"} carried` : ""}
           </Text>
         </View>
       ) : null}
