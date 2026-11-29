@@ -13,6 +13,7 @@ import {
   fetchTurns,
   latestTurnText,
   launchAgent,
+  liveHelpers,
   loadAgent,
   modelOf,
   pickReadOnlyMode,
@@ -338,7 +339,7 @@ export async function promoteChat(paseo: PaseoApi, input: RpcInput<typeof sidePr
 
 // ---------- reaping ----------
 
-/** Archives labelled agents no side chat claims, e.g. after a crash. Distill helpers never outlive a call. */
+/** Archives labelled agents no side chat claims and distill helpers left by a previous run, e.g. after a crash. */
 export async function reapOrphans(paseo: PaseoApi) {
   const known = await store.read((s) => s.sideChats.map((c) => c.tempAgentId).filter(Boolean));
   for (const role of ["side", "distill"]) {
@@ -348,7 +349,7 @@ export async function reapOrphans(paseo: PaseoApi) {
       page: { limit: 200 },
     });
     for (const { agent } of page.entries) {
-      if (!agent.archivedAt && !known.includes(agent.id)) await archiveQuietly(paseo, agent.id);
+      if (!agent.archivedAt && !known.includes(agent.id) && !liveHelpers.has(agent.id)) await archiveQuietly(paseo, agent.id);
     }
   }
   const busy = await store.read((s) => s.sideChats.filter((c) => c.pending.length).map((c) => c.id));

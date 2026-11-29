@@ -13,7 +13,8 @@
     "server/",
     "shared/",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "assets/"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -30,6 +31,22 @@
     "zod": "^4.4.3"
   },
   "type": "module",
-  "description": "Side chats, fork tree with merge-back, edit & retry from any turn, and cross-provider handoff for Paseo.",
-  "license": "MIT"
+  "description": "Side chats, a fork tree with merge-back, edit and retry from any turn, and cross-provider handoff for Paseo.",
+  "license": "MIT",
+  "keywords": [
+    "paseo",
+    "paseo-plugin",
+    "side-chat",
+    "fork",
+    "handoff",
+    "branching"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bigm4ngo/paseo-threads.git"
+  },
+  "homepage": "https://github.com/bigm4ngo/paseo-threads#readme",
+  "bugs": {
+    "url": "https://github.com/bigm4ngo/paseo-threads/issues"
+  }
 }

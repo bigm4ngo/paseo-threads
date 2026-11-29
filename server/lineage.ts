@@ -20,6 +20,7 @@ import {
   gitInfo,
   latestTurnText,
   launchAgent,
+  liveHelpers,
   loadAgent,
   modelOf,
   pickReadOnlyMode,
@@ -267,6 +268,7 @@ export async function runDistill(paseo: PaseoApi, input: RpcInput<typeof distill
     prompt: DISTILL_PROMPT[input.purpose],
     attachments: [textAttachment("Material to distill", input.text)],
   });
+  liveHelpers.add(helper.id);
   try {
     const result = await helper.waitForFinish(5 * 60_000);
     if (result.status !== "idle") throw new Error(result.error ?? `AI distill stopped: ${result.status}.`);
@@ -274,6 +276,7 @@ export async function runDistill(paseo: PaseoApi, input: RpcInput<typeof distill
     if (!text) throw new Error("AI distill returned nothing.");
     return { text, model };
   } finally {
+    liveHelpers.delete(helper.id);
     await helper.archive().catch((error) => console.warn(`[paseo-threads] distill archive failed: ${errorText(error)}`));
   }
 }

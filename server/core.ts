@@ -12,6 +12,8 @@ export type Agent = NonNullable<ReturnType<AgentHandle["current"]>>;
 export type Attachment = { type: "text"; mimeType: "text/plain"; title: string; text: string };
 
 export const LABEL = "paseo-threads.role";
+/** AI Distill helpers still running in this process, so the orphan reaper leaves them alone. */
+export const liveHelpers = new Set<string>();
 export const store = new ThreadsStore();
 
 let currentSettings: ThreadsSettings = threadsSettings.schema.parse({});

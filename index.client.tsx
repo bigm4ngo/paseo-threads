@@ -3,6 +3,7 @@ import type { PluginButtonRegistration, PluginClientContext } from "@getpaseo/pl
 import { branchCreate, sideCreate, threadsDisplay, type SideMode } from "./shared/contracts";
 import { FORK_PROMPT } from "./client/ForkTree";
 import { requestIntent, type ThreadsTab } from "./client/intent";
+import { threadsMark } from "./client/logo";
 import { ThreadsPanel } from "./client/Panel";
 import { SettingsScreen } from "./client/Settings";
 import { setNativeForkHidden } from "./client/web";
@@ -16,8 +17,8 @@ export default function contribute(client: PluginClientContext) {
   const removers: Array<() => void> = [];
 
   removers.push(
-    client.addAgentPanel({ id: PANEL, title: "Threads", icon: "GitFork", locations: ["explorer"], Component: ThreadsPanel }),
-    client.addSettingsScreen({ id: "settings", title: "Threads", icon: "Settings2", Component: SettingsScreen }),
+    client.addAgentPanel({ id: PANEL, title: "Threads", icon: { svg: threadsMark }, locations: ["explorer"], Component: ThreadsPanel }),
+    client.addSettingsScreen({ id: "settings", title: "Threads", icon: { svg: threadsMark }, Component: SettingsScreen }),
   );
 
   // ---------- slash commands ----------
@@ -117,7 +118,7 @@ export default function contribute(client: PluginClientContext) {
         agentId,
         button: {
           title: "Open Threads: side chats, forks, turns and handoff",
-          icon: "GitFork",
+          icon: { svg: threadsMark },
           label: "Threads",
           behavior: { kind: "action", onPress: () => client.openPanel(PANEL, { workspaceId, agentId, location: "explorer" }) },
         },

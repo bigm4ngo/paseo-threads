@@ -33,6 +33,21 @@ Under **Settings → Plugins → Threads**:
 - **Hide Paseo's built-in Fork button**: off by default. On desktop and web, hides Paseo's own "Fork chat from here" button so forks go through Threads and appear in the fork tree. It relies on an internal Paseo detail, so a future Paseo release may show the button again. It has no effect on iOS or Android.
 - **AI Distill model and thinking**: the model for the short-lived helper agent that condenses merge-back findings and handoff packets. It does not affect side chats; by default the source agent's model.
 
-## Data and limits
+## Setup
 
-Side-chat transcripts and the lineage ledger are stored on the daemon machine in `$PASEO_HOME/plugin-data/paseo-threads/state.json`, and side-chat attachments under `uploads/` beside it until the chat is deleted. Attaching files is not available on iOS or Android. History is passed to new agents as a text attachment of prompts, replies and tool names. Raw tool output, reasoning, images and provider session state are not carried. Stop works by reopening the side agent's session, which interrupts its turn. Requires Paseo 0.17.4 or later.
+No accounts or tokens. It uses the providers and models you already have in Paseo. Requires Paseo 0.17.4 or later on the daemon and the app. The new-worktree option needs the project to be a git repository.
+
+## Data and privacy
+
+- **What goes to model providers.** Everything Threads does runs through ordinary Paseo agents on the provider and model you pick. A new side chat sends that provider your question, the last messages of the main session (8 by default, configurable), the side chat so far, and any attachments. Branches, retries, handoffs and promotions send the selected turns or transcript to the target model. AI Distill sends the text it condenses to the AI Distill model.
+- **What stays on the daemon machine.** Side-chat transcripts and the fork tree are stored in `$PASEO_HOME/plugin-data/paseo-threads/state.json`. Attachments are kept in an owner-only `uploads` folder beside it until you delete the chat.
+- **What it runs.** It runs `git status` in the agent's directory to show branch and uncommitted-change warnings. Worktrees are created by Paseo itself. It makes no network requests of its own and installs nothing.
+- **Read-only modes.** Advice side chats and the AI Distill helper run in the provider's read-only mode, such as Claude's plan mode. On providers without one, such as Pi, they are only told not to change files or use tools, and the side chat says so.
+
+## Limits
+
+- History reaches new agents as a text attachment of prompts, replies and tool names. Raw tool output, reasoning, images from earlier turns and provider session state are not carried.
+- Attaching files is not available on iOS or Android, because Paseo gives plugins no file picker there.
+- Stop works by reopening the side agent's session, which interrupts its turn.
+- A merge-back queued behind a running parent turn waits inside the plugin and is dropped if the plugin reloads first.
+- Worktree branches it creates (`threads/...`) stay in your repository after their workspace is archived.

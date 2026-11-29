@@ -1,4 +1,6 @@
-# paseo-threads
+<p align="center"><img src="assets/icon.png" width="96" height="96" alt="Threads logo"></p>
+
+<h1 align="center">Threads for Paseo</h1>
 
 Side chats, a fork tree with merge-back, edit & retry from any earlier turn, and cross-provider handoff for [Paseo](https://paseo.sh).
 
@@ -11,11 +13,20 @@ This is a Paseo-native port of [dsh-threads](https://github.com/bigm4ngo/dsh-thr
 
 ## Install
 
+Install **Threads** from Paseo Cafe once it is listed, or straight from GitHub:
+
 ```bash
-# From a local checkout
-npm install
-paseo plugin install /absolute/path/to/paseo-threads
+paseo plugin install github:bigm4ngo/paseo-threads
 ```
+
+Or from a local checkout:
+
+```bash
+git clone https://github.com/bigm4ngo/paseo-threads.git
+paseo plugin install "$PWD/paseo-threads"
+```
+
+The plugin has no runtime dependencies, so no `npm install` is needed to run it.
 
 ## Usage
 
@@ -97,6 +108,12 @@ Pick the turns to carry (**All**, **Last 5**, **Custom**), the target model and 
 
 Paseo also has a built-in **Fork chat from here** action on assistant messages. It is quick but does not record lineage, switch model, or support merge-back. To keep forks in one place, enable **Hide Paseo's built-in Fork button**. On desktop and web, `client/web.ts` then adds a CSS rule that hides the button by its internal `data-testid`. This is not a public Paseo API: if a release renames that ID, the native button reappears and nothing else breaks. Native iOS and Android have no equivalent.
 
+## Data and privacy
+
+- **Model providers.** Everything runs through ordinary Paseo agents on the provider and model you choose. A new side chat sends that provider your question, the last messages of the main session (8 by default), the side chat so far, and any attachments. Branches, retries, handoffs and promotions send the selected turns or transcript to the target model. AI Distill sends the text it condenses to the AI Distill model.
+- **Local storage.** Side-chat transcripts and the fork tree live in `$PASEO_HOME/plugin-data/paseo-threads/state.json`. Attachments live in an owner-only `uploads/` folder beside it until the chat is deleted. Settings are stored by Paseo.
+- **Processes and network.** The daemon side runs `git status` (with an argument list, no shell) to show branch and uncommitted-change warnings. Worktrees are created by Paseo. The plugin makes no network requests of its own and downloads or installs nothing.
+
 ## Limits
 
 - History is carried as text: prompts, replies and tool names. Raw tool output, reasoning, images and provider session state are not carried.
@@ -104,6 +121,7 @@ Paseo also has a built-in **Fork chat from here** action on assistant messages. 
 - Advice side chats and the AI Distill helper run in the provider's read-only mode (an exact match such as `plan`). Providers without one, such as Pi, are only instructed not to change files or use tools; the UI says so when this applies.
 - A queued merge-back waits inside the plugin process. Reloading the plugin before the parent's turn ends drops it.
 - `/btw`, `/side`, `/fork` and `/handoff` take precedence over provider commands with the same name.
+- Worktree branches it creates (`threads/...`) stay in your repository after their workspace is archived.
 
 ## Development
 
@@ -114,7 +132,12 @@ npm test
 paseo plugin reload paseo-threads
 ```
 
-Layout: `index.client.tsx` / `client/` (React Native UI), `index.server.ts` / `server/` (store, side-chat engine, lineage), `shared/` (Zod contracts and pure turn/manifest logic, unit-tested in `test/`).
+Layout:
+
+- `index.client.tsx`, `client/`: React Native UI (panel, tabs, settings). `client/web.ts` is the only module that touches the DOM, and every export there is gated to web.
+- `index.server.ts`, `server/`: the JSON store, the side-chat engine and lineage (branch, handoff, distill, merge-back).
+- `shared/`: Zod RPC contracts and pure logic (turn slicing, manifests, attachment validation, key handling), unit-tested in `test/`.
+- `assets/`: the app icon (`icon.svg` is the source of `icon.png`).
 
 ## License
 

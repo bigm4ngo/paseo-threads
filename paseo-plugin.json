@@ -1,8 +1,15 @@
 {
   "id": "paseo-threads",
   "name": "Threads",
-  "description": "Side chats, fork tree with merge-back, edit & retry from any turn, and cross-provider handoff.",
+  "description": "Side chats, a fork tree with merge-back, edit and retry from any turn, and cross-provider handoff.",
+  "icon": "assets/icon.png",
   "media": [],
+  "translations": {
+    "zh-CN": {
+      "name": "对话线程",
+      "description": "旁路对话、可合并回主线的分叉树、从任意轮次编辑并重试，以及跨提供方的任务交接。"
+    }
+  },
   "requirements": {
     "paseo": ">=0.17.4"
   }

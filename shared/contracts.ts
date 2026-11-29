@@ -1,15 +1,16 @@
 import { defineRpc, defineSettings, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
+import { MAX_FILES } from "./files";
 
 // ---------- data ----------
 
-export const sideModeSchema = z.enum(["advice", "work"]);
+const sideModeSchema = z.enum(["advice", "work"]);
 export type SideMode = z.infer<typeof sideModeSchema>;
 
-export const workspaceModeSchema = z.enum(["same", "worktree"]);
+const workspaceModeSchema = z.enum(["same", "worktree"]);
 
 /** A file kept with a side chat. `file` is its stored name inside that chat's uploads folder. */
-export const attachmentRefSchema = z.object({
+const attachmentRefSchema = z.object({
   name: z.string(),
   file: z.string(),
   kind: z.enum(["image", "file"]),
@@ -17,16 +18,15 @@ export const attachmentRefSchema = z.object({
 });
 export type AttachmentRef = z.infer<typeof attachmentRefSchema>;
 
-export const sideMessageSchema = z.object({
+const sideMessageSchema = z.object({
   role: z.enum(["user", "assistant"]),
   text: z.string(),
   at: z.number(),
   error: z.string().optional(),
   attachments: z.array(attachmentRefSchema).optional(),
 });
-export type SideMessage = z.infer<typeof sideMessageSchema>;
 
-export const sideChatSchema = z.object({
+const sideChatSchema = z.object({
   id: z.string(),
   parentAgentId: z.string(),
   workspaceId: z.string(),
@@ -49,10 +49,9 @@ export const sideChatSchema = z.object({
 });
 export type SideChat = z.infer<typeof sideChatSchema>;
 
-export const edgeKindSchema = z.enum(["fork", "branch", "edit-retry", "handoff", "promoted-side", "link"]);
-export type EdgeKind = z.infer<typeof edgeKindSchema>;
+const edgeKindSchema = z.enum(["fork", "branch", "edit-retry", "handoff", "promoted-side", "link"]);
 
-export const edgeSchema = z.object({
+const edgeSchema = z.object({
   id: z.string(),
   kind: edgeKindSchema,
   parentAgentId: z.string(),
@@ -68,7 +67,7 @@ export const edgeSchema = z.object({
 });
 export type Edge = z.infer<typeof edgeSchema>;
 
-export const treeNodeSchema = z.object({
+const treeNodeSchema = z.object({
   agentId: z.string(),
   title: z.string(),
   status: z.string(),
@@ -83,7 +82,7 @@ export const treeNodeSchema = z.object({
 });
 export type TreeNode = z.infer<typeof treeNodeSchema>;
 
-export const turnSchema = z.object({
+const turnSchema = z.object({
   n: z.number(),
   userText: z.string(),
   assistantText: z.string(),
@@ -91,19 +90,19 @@ export const turnSchema = z.object({
   time: z.string().nullable(),
 });
 
-export const gitInfoSchema = z.object({
+const gitInfoSchema = z.object({
   isRepo: z.boolean(),
   branch: z.string().nullable(),
   dirty: z.boolean().nullable(),
 });
 
-export const manifestSchema = z.object({
+const manifestSchema = z.object({
   moves: z.array(z.string()),
   staysBehind: z.array(z.string()),
   warnings: z.array(z.string()),
 });
 
-export const turnRangeSchema = z.discriminatedUnion("kind", [
+const turnRangeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("all") }),
   z.object({ kind: z.literal("last"), count: z.number().int().positive() }),
   z.object({ kind: z.literal("custom"), turns: z.array(z.number().int().positive()) }),
@@ -123,7 +122,7 @@ const ok = z.object({ ok: z.literal(true) });
 // ---------- side chats ----------
 
 /** An attachment as base64; validated and sorted on the daemon (see shared/files.ts). */
-export const sideFileSchema = z.object({
+const sideFileSchema = z.object({
   name: z.string().max(500),
   mimeType: z.string().max(200),
   data: z.string(),
@@ -141,7 +140,7 @@ export const sideCreate = defineRpc({
     parentAgentId: z.string(),
     mode: sideModeSchema,
     question: z.string().optional(),
-    files: z.array(sideFileSchema).max(10).optional(),
+    files: z.array(sideFileSchema).max(MAX_FILES).optional(),
     model: z.string().optional(),
     thinkingOptionId: z.string().nullable().optional(),
   }),
@@ -150,7 +149,7 @@ export const sideCreate = defineRpc({
 
 export const sideSend = defineRpc({
   name: "side.send",
-  input: z.object({ id: z.string(), text: z.string(), files: z.array(sideFileSchema).max(10).default([]) }),
+  input: z.object({ id: z.string(), text: z.string(), files: z.array(sideFileSchema).max(MAX_FILES).default([]) }),
   output: z.object({ chat: sideChatSchema }),
 });
 
@@ -257,7 +256,7 @@ export const distill = defineRpc({
   output: z.object({ text: z.string(), model: z.string() }),
 });
 
-export const mergeSourceSchema = z.discriminatedUnion("kind", [
+const mergeSourceSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("side"), id: z.string() }),
   z.object({ kind: z.literal("edge"), id: z.string() }),
 ]);

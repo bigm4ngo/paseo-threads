@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 export type ThreadsTab = "side" | "tree" | "turns" | "handoff";
 
@@ -21,17 +21,18 @@ export function requestIntent(intent: Intent) {
 
 /** Delivers intents for `agentId`, including one left before the panel mounted. */
 export function useIntent(agentId: string, onIntent: (intent: Intent) => void) {
+  // Always call the latest handler, so it sees current state instead of the first render's.
+  const handler = useRef(onIntent);
+  handler.current = onIntent;
   useEffect(() => {
     const deliver = () => {
       const intent = pending.get(agentId);
       if (!intent) return;
       pending.delete(agentId);
-      onIntent(intent);
+      handler.current(intent);
     };
     listeners.add(deliver);
     deliver();
     return () => void listeners.delete(deliver);
-    // onIntent is read fresh through the closure on each delivery
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId]);
 }
