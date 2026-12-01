@@ -7,6 +7,7 @@ import { Image, Pressable, Text, View, type ScrollView as NativeScrollView } fro
 import {
   sideCreate,
   sideDelete,
+  sideEdit,
   sideFile,
   sideList,
   sidePromote,
@@ -292,6 +293,8 @@ function ChatView({
   const [draft, setDraft] = useState("");
   const [panel, setPanel] = useState<Panel>("none");
   const scroller = useRef<NativeScrollView>(null);
+  // Follow new content only while the reader is already at the bottom, like the main chat.
+  const atBottom = useRef(true);
   const busy = chat.pending.length > 0;
   // Forms open at the top of the message area, so bring them into view.
   const openPanel = (next: Panel) => {
@@ -307,9 +310,20 @@ function ChatView({
   const stopping = useMutation({ mutationFn: () => stop({ id: chat.id }) });
   const updating = useMutation({ mutationFn: (patch: Parameters<typeof update>[0]) => update(patch) });
   const deleting = useMutation({ mutationFn: () => remove({ id: chat.id }), onSuccess: onDeleted });
+  const resend = useRpc(sideEdit);
+  const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const editing = useMutation({
+    mutationFn: ({ index, text }: { index: number; text: string }) => resend({ id: chat.id, index, text }),
+    onSuccess: () => setEditingIndex(null),
+  });
+  const lastUserIndex = chat.messages.map((m) => m.role).lastIndexOf("user");
 
-  const submit = () => (draft.trim() || files.length) && sending.mutate(draft.trim());
-  const error = sending.error ?? stopping.error ?? updating.error ?? deleting.error;
+  const submit = () => {
+    if (!draft.trim() && !files.length) return;
+    atBottom.current = true; // show the reply to what was just sent
+    sending.mutate(draft.trim());
+  };
+  const error = sending.error ?? stopping.error ?? updating.error ?? deleting.error ?? editing.error;
 
   return (
     <View style={{ flex: 1 }}>
@@ -337,8 +351,14 @@ function ChatView({
         style={{ flex: 1 }}
         contentContainerStyle={s.body}
         keyboardShouldPersistTaps="handled"
-        // Follow new messages and streaming text, unless a merge/promote/delete form is open at the top.
-        onContentSizeChange={() => panel === "none" && scroller.current?.scrollToEnd({ animated: false })}
+        scrollEventThrottle={100}
+        onScroll={({ nativeEvent: e }) => {
+          atBottom.current = e.contentOffset.y + e.layoutMeasurement.height >= e.contentSize.height - 40;
+        }}
+        // Never while a form is open at the top or a message is being edited, so the view stays put.
+        onContentSizeChange={() =>
+          panel === "none" && editingIndex === null && atBottom.current && scroller.current?.scrollToEnd({ animated: false })
+        }
       >
         {panel === "merge" ? <MergeBack source={{ kind: "side", id: chat.id }} onClose={() => setPanel("none")} /> : null}
         {panel === "promote" ? (
@@ -364,18 +384,42 @@ function ChatView({
             chatId={chat.id}
             attachments={message.attachments}
             onCopy={() => void copyText(message.text).then(() => toast.show("Copied"), () => toast.error("Could not copy."))}
+            edit={
+              message.role === "user" && !busy
+                ? {
+                    editing: editingIndex === index,
+                    replacesLater: index !== lastUserIndex,
+                    busy: editing.isPending,
+                    start: () => setEditingIndex(index),
+                    cancel: () => setEditingIndex(null),
+                    submit: (text) => {
+                      atBottom.current = true;
+                      editing.mutate({ index, text });
+                    },
+                  }
+                : undefined
+            }
           />
         ))}
         {busy ? (
           <>
             {chat.pending.map((text, index) => (
-              <Message key={`p${index}`} role="user" text={text} chatId={chat.id} attachments={chat.pendingFiles?.[index]} />
+              <Message
+                key={`p${index}`}
+                role="user"
+                text={text}
+                chatId={chat.id}
+                attachments={chat.pendingFiles?.[index]}
+                onCopy={() => void copyText(text).then(() => toast.show("Copied"), () => toast.error("Could not copy."))}
+              />
             ))}
             <LiveReply tempAgentId={chat.tempAgentId} />
           </>
         ) : null}
       </ScrollView>
 
+      {/* Merge back, Promote and Delete get the full height; the composer returns when they close. */}
+      {panel === "none" ? (
       <View style={[s.card, { margin: s.pad, marginTop: 0 }]}>
         <AttachedFiles files={files} onChange={setFiles} />
         <ChatInput
@@ -415,6 +459,7 @@ function ChatView({
         </View>
         {error ? <Notice tone="danger" text={errorText(error)} /> : null}
       </View>
+      ) : null}
     </View>
   );
 }
@@ -426,37 +471,77 @@ function Message(props: {
   onCopy?: () => void;
   chatId?: string;
   attachments?: AttachmentRef[];
+  /** Present when this sent message can be edited (no reply running). */
+  edit?: {
+    editing: boolean;
+    replacesLater: boolean;
+    busy: boolean;
+    start: () => void;
+    cancel: () => void;
+    submit: (text: string) => void;
+  };
 }) {
   const s = useStyles();
   const user = props.role === "user";
+  const [draft, setDraft] = useState(props.text);
+  const edit = props.edit;
+  const bubble = user && !edit?.editing; // an open editor uses the full width of the panel
   return (
-    <View
-      style={{
-        alignSelf: user ? "flex-end" : "stretch",
-        maxWidth: user ? "90%" : "100%",
-        backgroundColor: user ? s.c.surface2 : "transparent",
-        borderRadius: 10,
-        paddingHorizontal: user ? 10 : 2,
-        paddingVertical: user ? 8 : 2,
-        gap: 4,
-      }}
-    >
-      {props.attachments?.length && props.chatId ? (
-        <View style={[s.row, { gap: 6 }]}>
-          {props.attachments.map((ref) => (
-            <SentAttachment key={ref.file} chatId={props.chatId!} attachment={ref} />
-          ))}
-        </View>
-      ) : null}
-      {user ? (
-        props.text ? <Text style={s.text} selectable>{props.text}</Text> : null
-      ) : props.text ? (
-        <Markdown>{props.text}</Markdown>
-      ) : null}
-      {props.error ? <Notice tone={props.error === "Stopped" ? "info" : "danger"} text={props.error} /> : null}
-      {!user && props.text && props.onCopy ? (
-        <View style={{ alignSelf: "flex-start" }}>
-          <Button label="Copy" tone="ghost" icon="Copy" onPress={props.onCopy} accessibilityLabel="Copy reply" />
+    <View style={{ alignSelf: bubble ? "flex-end" : "stretch", maxWidth: bubble ? "90%" : "100%", gap: 2 }}>
+      <View
+        style={{
+          alignSelf: bubble ? "flex-end" : "stretch",
+          backgroundColor: user ? s.c.surface2 : "transparent",
+          borderRadius: 10,
+          paddingHorizontal: user ? 10 : 2,
+          paddingVertical: user ? 8 : 2,
+          gap: 4,
+        }}
+      >
+        {props.attachments?.length && props.chatId ? (
+          <View style={[s.row, { gap: 6 }]}>
+            {props.attachments.map((ref) => (
+              <SentAttachment key={ref.file} chatId={props.chatId!} attachment={ref} />
+            ))}
+          </View>
+        ) : null}
+        {edit?.editing ? (
+          <View style={{ gap: 6 }}>
+            <ChatInput
+              value={draft}
+              onChangeText={setDraft}
+              onSubmit={() => (draft.trim() || props.attachments?.length) && !edit.busy && edit.submit(draft.trim())}
+              placeholder="Edit your message…"
+              accessibilityLabel="Edit message"
+            />
+            {edit.replacesLater ? (
+              <Notice tone="info" text="Resending replaces the messages after this one with a new reply." />
+            ) : null}
+            <View style={[s.row, { justifyContent: "flex-end" }]}>
+              <Button label="Cancel" tone="ghost" onPress={() => (setDraft(props.text), edit.cancel())} />
+              <Button
+                label="Resend"
+                tone="primary"
+                icon="Send"
+                busy={edit.busy}
+                disabled={!draft.trim() && !props.attachments?.length}
+                onPress={() => edit.submit(draft.trim())}
+              />
+            </View>
+          </View>
+        ) : user ? (
+          props.text ? <Text style={s.text} selectable>{props.text}</Text> : null
+        ) : props.text ? (
+          <Markdown>{props.text}</Markdown>
+        ) : null}
+        {props.error ? <Notice tone={props.error === "Stopped" ? "info" : "danger"} text={props.error} /> : null}
+      </View>
+      {!edit?.editing && (props.text || edit) ? (
+        <View style={[s.row, { gap: 0, alignSelf: user ? "flex-end" : "flex-start" }]}>
+          {props.text && props.onCopy ? (
+            <Button label="Copy" tone="ghost" icon="Copy" onPress={props.onCopy} accessibilityLabel={user ? "Copy message" : "Copy reply"} />
+          ) : null}
+          {edit ? <Button label="Edit" tone="ghost" icon="Pencil" onPress={edit.start} accessibilityLabel="Edit message" /> : null}
         </View>
       ) : null}
     </View>

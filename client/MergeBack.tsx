@@ -44,9 +44,20 @@ export function MergeBack({ source, onClose }: { source: MergeSource; onClose: (
   });
 
   async function insert() {
-    if (!composer) return;
-    const separator = composer.prompt.trim() ? "\n\n" : "";
-    composer.insertText(`${separator}${text}`);
+    try {
+      if (!composer) throw new Error("the parent agent's composer is not available here");
+      const separator = composer.prompt.trim() ? "\n\n" : "";
+      composer.insertText(`${separator}${text}`);
+    } catch (error) {
+      // Never leave the user with nothing: fall back to the clipboard and say why.
+      const reason = errorText(error);
+      await copyText(text).then(
+        () => toast.error(`Couldn't insert into the parent's draft (${reason}). The findings are copied; paste them into its composer.`),
+        () => toast.error(`Couldn't insert into the parent's draft: ${reason}`),
+      );
+      return;
+    }
+    toast.show("Inserted into the parent's draft", { variant: "success" });
     try {
       await markMerged({ source });
     } catch (e) {
@@ -92,7 +103,7 @@ export function MergeBack({ source, onClose }: { source: MergeSource; onClose: (
           onPress={() => distilling.mutate()}
         />
         <Button label="Copy" icon="Copy" disabled={empty} onPress={() => void copy()} />
-        <Button label="Insert into draft" icon="TextCursorInput" disabled={empty || !composer} onPress={() => void insert()} />
+        <Button label="Insert into draft" icon="TextCursorInput" disabled={empty} onPress={() => void insert()} />
       </View>
       <Choice
         label="Send behavior"

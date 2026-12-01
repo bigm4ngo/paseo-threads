@@ -184,3 +184,18 @@ export function buildHandoffPacket(input: PacketInput): string {
   lines.push(formatTranscript(input.selected, "Conversation so far"));
   return lines.join("\n");
 }
+
+/** Opening line of the history attachment that branches and forks carry. */
+export const HISTORY_NOTE =
+  "This is the earlier conversation you are continuing. Treat it as your own history. " +
+  "Files on disk may already reflect the work it describes.";
+
+// Attachment openings Threads launches agents with. Paseo shows attachment text inside the
+// first user message, so merge-back cuts it off to return only the child's own work.
+const LAUNCH_CONTEXT_STARTS = [HISTORY_NOTE.slice(0, 50), "# Handoff packet", '# Side chat "'];
+
+/** The launch prompt without the history, packet or transcript Threads attached to it. */
+export function withoutLaunchContext(text: string): string {
+  const cuts = LAUNCH_CONTEXT_STARTS.map((start) => text.indexOf(`\n\n${start}`)).filter((i) => i >= 0);
+  return cuts.length ? text.slice(0, Math.min(...cuts)).trimEnd() : text;
+}

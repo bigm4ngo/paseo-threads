@@ -114,3 +114,11 @@ test("buildHandoffPacket carries the instruction and the selected turns", () => 
   assert.match(packet, /## Next instruction\nWrite the tests/);
   assert.match(packet, /## Turn 3/);
 });
+
+test("withoutLaunchContext keeps the launch prompt and drops attached history, packets and transcripts", async () => {
+  const { HISTORY_NOTE, withoutLaunchContext } = await import("../shared/turns.ts");
+  assert.equal(withoutLaunchContext(`Reply with exactly: done\n\n${HISTORY_NOTE}\n\n# Conversation from "x"`), "Reply with exactly: done");
+  assert.equal(withoutLaunchContext("Implement it.\n\n# Handoff packet\n\n- Source: x"), "Implement it.");
+  assert.equal(withoutLaunchContext('Continue.\n\n# Side chat "Why?" (started beside "main")'), "Continue.");
+  assert.equal(withoutLaunchContext("A plain prompt with # Handoff packet mid-line stays"), "A plain prompt with # Handoff packet mid-line stays");
+});

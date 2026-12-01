@@ -62,6 +62,8 @@ const edgeSchema = z.object({
   fromModel: z.string().nullable(),
   toModel: z.string().nullable(),
   sourceSideChatId: z.string().nullable(),
+  /** The prompt the child was launched with; absent on links and older records. */
+  prompt: z.string().nullable().optional(),
   mergedBackAt: z.number().nullable(),
   createdAt: z.number(),
 });
@@ -158,6 +160,13 @@ export const sideFile = defineRpc({
   name: "side.file",
   input: z.object({ chatId: z.string(), file: z.string() }),
   output: z.object({ mimeType: z.string(), data: z.string() }),
+});
+
+/** Replaces a sent user message and everything after it, then asks again. */
+export const sideEdit = defineRpc({
+  name: "side.edit",
+  input: z.object({ id: z.string(), index: z.number().int().nonnegative(), text: z.string() }),
+  output: z.object({ chat: sideChatSchema }),
 });
 
 export const sideStop = defineRpc({ name: "side.stop", input: z.object({ id: z.string() }), output: ok });

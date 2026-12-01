@@ -12,7 +12,7 @@ import type {
   mergeSend,
 } from "../shared/contracts";
 import { withAttachmentNote } from "../shared/files";
-import { buildHandoffPacket, buildManifest, formatMessages, formatTranscript, selectTurns } from "../shared/turns";
+import { HISTORY_NOTE, withoutLaunchContext, buildHandoffPacket, buildManifest, formatMessages, formatTranscript, selectTurns } from "../shared/turns";
 import {
   LABEL,
   emitChange,
@@ -143,10 +143,6 @@ export async function listTurns(paseo: PaseoApi, agentId: string) {
 
 const KIND_TITLE = { fork: "Fork", branch: "Branch", "edit-retry": "Retry" } as const;
 
-const historyNote =
-  "This is the earlier conversation you are continuing. Treat it as your own history. " +
-  "Files on disk may already reflect the work it describes.";
-
 export async function createBranch(paseo: PaseoApi, input: RpcInput<typeof branchCreate>) {
   const source = await loadAgent(paseo, input.sourceAgentId);
   const history = (await fetchTurns(paseo, source.id)).slice(0, input.historyTurns);
@@ -155,7 +151,7 @@ export async function createBranch(paseo: PaseoApi, input: RpcInput<typeof branc
     ? [
         textAttachment(
           history.length === 1 ? `History: turn 1 of "${sourceTitle}"` : `History: turns 1-${history.length} of "${sourceTitle}"`,
-          `${historyNote}\n\n${formatTranscript(history, `Conversation from "${sourceTitle}"`)}`,
+          `${HISTORY_NOTE}\n\n${formatTranscript(history, `Conversation from "${sourceTitle}"`)}`,
         ),
       ]
     : [];
@@ -180,6 +176,7 @@ export async function createBranch(paseo: PaseoApi, input: RpcInput<typeof branc
     fromModel: modelOf(source),
     toModel: input.model,
     sourceSideChatId: null,
+    prompt: input.prompt,
   });
   emitChange(source.id, launched.agentId);
   return launched;
@@ -216,6 +213,7 @@ export async function previewHandoff(paseo: PaseoApi, input: RpcInput<typeof han
 
 export async function launchHandoff(paseo: PaseoApi, input: RpcInput<typeof handoffLaunch>) {
   const source = await loadAgent(paseo, input.sourceAgentId);
+  const prompt = input.nextInstruction.trim() || "Continue the task described in the attached handoff packet.";
   const launched = await launchAgent(paseo, {
     source,
     model: input.model,
@@ -223,7 +221,7 @@ export async function launchHandoff(paseo: PaseoApi, input: RpcInput<typeof hand
     workspaceMode: input.workspaceMode,
     allowWhileRunning: input.allowWhileRunning,
     title: `Handoff: ${source.title ?? "agent"}`.slice(0, 120),
-    prompt: input.nextInstruction.trim() || "Continue the task described in the attached handoff packet.",
+    prompt,
     attachments: [textAttachment(`Handoff packet from "${source.title ?? "agent"}"`, input.packet)],
     branchHint: "handoff",
   });
@@ -236,6 +234,7 @@ export async function launchHandoff(paseo: PaseoApi, input: RpcInput<typeof hand
     fromModel: modelOf(source),
     toModel: input.model,
     sourceSideChatId: null,
+    prompt,
   });
   emitChange(source.id, launched.agentId);
   return launched;
@@ -309,8 +308,11 @@ export async function prepareMerge(paseo: PaseoApi, source: MergeSource) {
 
   const child = await loadAgent(paseo, edge!.childAgentId);
   // The child got its history as an attachment, so its own timeline holds only what it did after branching.
-  // A linked agent has no such boundary and contributes everything.
+  // Its first message also shows that attachment, so use the launch prompt alone. Linked agents keep everything.
   const turns = await fetchTurns(paseo, child.id);
+  if (edge!.kind !== "link" && turns[0]) {
+    turns[0] = { ...turns[0], userText: edge!.prompt ?? withoutLaunchContext(turns[0].userText) };
+  }
   return { parentAgentId, text: formatTranscript(turns, `Work from branch "${child.title ?? "agent"}"`) };
 }
 

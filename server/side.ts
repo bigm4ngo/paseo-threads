@@ -53,16 +53,24 @@ const uploadsDir = (chatId: string) => path.join(defaultStateDir(), "uploads", c
  * Every attachment is kept in a private folder with the chat so the transcript can show it.
  * Images also go to the model natively; other files reach the agent as paths it opens with its own tools.
  */
-async function prepareAttachments(chatId: string, files: readonly IncomingFile[]) {
+async function prepareAttachments(chatId: string, files: readonly IncomingFile[], reuse: readonly AttachmentRef[] = []) {
   const planned = planFiles(files);
-  const refs: AttachmentRef[] = [];
+  const refs: AttachmentRef[] = [...reuse];
   if (planned.length) await mkdir(uploadsDir(chatId), { recursive: true, mode: 0o700 });
   for (const [index, f] of planned.entries()) {
     const file = `${Date.now()}-${index}-${f.name}`;
     await writeFile(path.join(uploadsDir(chatId), file), Buffer.from(f.data, "base64"), { mode: 0o600 });
     refs.push({ name: f.name, file, kind: f.kind, mimeType: f.mimeType });
   }
-  const images = planned.filter((f) => f.kind === "image").map((f) => ({ data: f.data, mimeType: f.mimeType }));
+  const images = [
+    // Kept attachments of an edited message are re-read from the chat's folder.
+    ...(await Promise.all(
+      reuse
+        .filter((r) => r.kind === "image")
+        .map(async (r) => ({ data: (await readFile(path.join(uploadsDir(chatId), r.file))).toString("base64"), mimeType: r.mimeType })),
+    )),
+    ...planned.filter((f) => f.kind === "image").map((f) => ({ data: f.data, mimeType: f.mimeType })),
+  ];
   const others = refs.filter((r) => r.kind === "file");
   const attachments = others.length
     ? [
@@ -166,12 +174,18 @@ async function startTempAgent(paseo: PaseoApi, chat: SideChat) {
   return { agent, attachments };
 }
 
-export async function sendChat(paseo: PaseoApi, id: string, typed: string, files: readonly IncomingFile[] = []): Promise<SideChat> {
+export async function sendChat(
+  paseo: PaseoApi,
+  id: string,
+  typed: string,
+  files: readonly IncomingFile[] = [],
+  reuse: readonly AttachmentRef[] = [],
+): Promise<SideChat> {
   const chat = await store.getChat(id);
   if (!chat) throw new Error("Side chat not found.");
-  if (!typed.trim() && !files.length) throw new Error("Type a message or attach a file.");
+  if (!typed.trim() && !files.length && !reuse.length) throw new Error("Type a message or attach a file.");
   const text = typed.trim() || "Please look at the attached files.";
-  const { images, attachments, refs } = await prepareAttachments(id, files);
+  const { images, attachments, refs } = await prepareAttachments(id, files, reuse);
 
   // Mid-turn: steer the running reply instead of queueing a new one.
   if (chat.pending.length && chat.tempAgentId) {
@@ -216,6 +230,30 @@ export async function sendChat(paseo: PaseoApi, id: string, typed: string, files
   }
   const updated = await store.getChat(id);
   return updated ?? chat;
+}
+
+/**
+ * Replaces user message `index` and everything after it, then asks again. The side agent's own
+ * history still holds the old wording, so it is retired and the next one gets the earlier transcript.
+ */
+export async function editMessage(paseo: PaseoApi, id: string, index: number, typed: string): Promise<SideChat> {
+  const chat = await store.getChat(id);
+  if (!chat) throw new Error("Side chat not found.");
+  if (chat.pending.length) throw new Error("Stop the running reply before editing a message.");
+  const target = chat.messages[index];
+  if (!target || target.role !== "user") throw new Error("Only your own sent messages can be edited.");
+  const kept = target.attachments ?? [];
+  if (!typed.trim() && !kept.length) throw new Error("Type a message.");
+  const dropped = chat.messages.slice(index).flatMap((m) => m.attachments ?? []).filter((r) => !kept.some((k) => k.file === r.file));
+  await store.updateChat(id, (c) => {
+    c.messages = c.messages.slice(0, index);
+    c.tempAgentId = null;
+    c.mergedBackAt = null; // what was merged came from the conversation being replaced
+    if (index === 0) c.title = NEW_TITLE; // the edited first message names the chat again
+  });
+  await archiveQuietly(paseo, chat.tempAgentId);
+  for (const ref of dropped) await rm(path.join(uploadsDir(id), ref.file), { force: true });
+  return sendChat(paseo, id, typed, [], kept);
 }
 
 /** Records a finished turn of a side-chat agent. Called from the `agent.turn.after` hook. */
@@ -315,6 +353,7 @@ export async function promoteChat(paseo: PaseoApi, input: RpcInput<typeof sidePr
     chat.messages.filter((m) => m.text.trim() || m.attachments?.length).map((m) => ({ role: m.role, text: withAttachmentNote(m) })),
     `Side chat "${chat.title}" (started beside "${parent.title ?? "the main session"}")`,
   );
+  const prompt = input.prompt.trim() || "Continue from the attached side chat.";
   const launched = await launchAgent(paseo, {
     source: parent,
     model: input.model,
@@ -322,7 +361,7 @@ export async function promoteChat(paseo: PaseoApi, input: RpcInput<typeof sidePr
     workspaceMode: input.workspaceMode,
     allowWhileRunning: input.allowWhileRunning,
     title: chat.title,
-    prompt: input.prompt.trim() || "Continue from the attached side chat.",
+    prompt,
     attachments: [textAttachment("Side chat transcript", transcript)],
     branchHint: "side",
   });
@@ -335,6 +374,7 @@ export async function promoteChat(paseo: PaseoApi, input: RpcInput<typeof sidePr
     fromModel: chat.model,
     toModel: input.model,
     sourceSideChatId: chat.id,
+    prompt,
   });
   await store.updateChat(chat.id, (c) => {
     c.promotedAgentId = launched.agentId;
