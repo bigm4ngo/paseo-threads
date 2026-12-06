@@ -1,5 +1,6 @@
 import { defineRpc, defineSettings, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
+import { CONTEXT_REASONS } from "./context";
 import { MAX_FILES } from "./files";
 
 // ---------- data ----------
@@ -44,6 +45,21 @@ const sideChatSchema = z.object({
   pendingFiles: z.array(z.array(attachmentRefSchema)).optional(),
   lastActivityAt: z.number(),
   promotedAgentId: z.string().nullable(),
+  /** Every copy of main-session messages given to this chat's side agents. Absent on chats from before it was recorded. */
+  contextLog: z
+    .array(
+      z.object({
+        fromTurn: z.number(),
+        toTurn: z.number(),
+        turnTime: z.number().nullable(),
+        takenAt: z.number(),
+        reason: z.enum(CONTEXT_REASONS),
+        atMessage: z.number(),
+      }),
+    )
+    .optional(),
+  /** Why the next side agent will take a fresh copy; set when the current one is retired. */
+  contextReason: z.enum(CONTEXT_REASONS).nullable().optional(),
   mergedBackAt: z.number().nullable(),
   createdAt: z.number(),
 });
@@ -133,7 +149,8 @@ const sideFileSchema = z.object({
 export const sideList = defineRpc({
   name: "side.list",
   input: z.object({ parentAgentId: z.string() }),
-  output: z.object({ chats: z.array(sideChatSchema) }),
+  /** `currentTurn`: the parent's latest turn number, for grouping; null when it could not be read. */
+  output: z.object({ chats: z.array(sideChatSchema), currentTurn: z.number().nullable() }),
 });
 
 export const sideCreate = defineRpc({
@@ -168,6 +185,9 @@ export const sideEdit = defineRpc({
   input: z.object({ id: z.string(), index: z.number().int().nonnegative(), text: z.string() }),
   output: z.object({ chat: sideChatSchema }),
 });
+
+/** Retires the side agent so the next message takes the main session's latest context. */
+export const sideRefresh = defineRpc({ name: "side.refresh", input: z.object({ id: z.string() }), output: ok });
 
 export const sideStop = defineRpc({ name: "side.stop", input: z.object({ id: z.string() }), output: ok });
 

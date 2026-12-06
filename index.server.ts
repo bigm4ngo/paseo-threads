@@ -14,6 +14,7 @@ import {
   sideDelete,
   sideEdit,
   sideList,
+  sideRefresh,
   sidePromote,
   sideFile,
   sideSend,
@@ -24,7 +25,7 @@ import {
   threadsSettings,
   turnsList,
 } from "./shared/contracts";
-import { errorText, onChange, setSettings, store, type PaseoApi } from "./server/core";
+import { errorText, fetchTurns, onChange, setSettings, store, type PaseoApi } from "./server/core";
 import {
   createBranch,
   launchHandoff,
@@ -44,6 +45,7 @@ import {
   editMessage,
   promoteChat,
   readChatFile,
+  refreshContext,
   reapIdle,
   reapOrphans,
   recordTurn,
@@ -81,13 +83,21 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(sideList, async ({ parentAgentId }, { paseo }) => {
     bind(paseo);
-    const chats = await store.read((s) => s.sideChats.filter((c) => c.parentAgentId === parentAgentId));
-    return { chats: chats.sort((a, b) => b.lastActivityAt - a.lastActivityAt) };
+    const [chats, turns] = await Promise.all([
+      store.read((s) => s.sideChats.filter((c) => c.parentAgentId === parentAgentId)),
+      // shortcut: reads the parent's whole timeline on every list to count turns; cache per agent if long sessions get slow.
+      fetchTurns(paseo, parentAgentId).catch(() => null),
+    ]);
+    return { chats: chats.sort((a, b) => b.lastActivityAt - a.lastActivityAt), currentTurn: turns ? turns.length : null };
   });
   server.handle(sideCreate, async (input, { paseo }) => ({ chat: await createChat(paseo, input) }));
   server.handle(sideSend, async ({ id, text, files }, { paseo }) => ({ chat: await sendChat(paseo, id, text, files) }));
   server.handle(sideEdit, async ({ id, index, text }, { paseo }) => ({ chat: await editMessage(paseo, id, index, text) }));
   server.handle(sideFile, ({ chatId, file }) => readChatFile(chatId, file));
+  server.handle(sideRefresh, async ({ id }, { paseo }) => {
+    await refreshContext(paseo, id);
+    return { ok: true as const };
+  });
   server.handle(sideStop, async ({ id }, { paseo }) => {
     await stopChat(paseo, id);
     return { ok: true as const };

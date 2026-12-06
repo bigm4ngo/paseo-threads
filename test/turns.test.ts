@@ -5,7 +5,6 @@ import {
   buildManifest,
   buildTurns,
   formatTranscript,
-  lastMessages,
   selectTurns,
   type TimelineEntryLike,
 } from "../shared/turns.ts";
@@ -47,15 +46,6 @@ test("selectTurns handles all, last and custom ranges", () => {
   assert.deepEqual(selectTurns(turns, { kind: "last", count: 2 }).map((t) => t.n), [2, 3]);
   assert.deepEqual(selectTurns(turns, { kind: "last", count: 9 }).map((t) => t.n), [1, 2, 3]);
   assert.deepEqual(selectTurns(turns, { kind: "custom", turns: [3, 1, 7] }).map((t) => t.n), [1, 3]);
-});
-
-test("lastMessages flattens turns and keeps the newest", () => {
-  const turns = buildTurns(timeline);
-  assert.deepEqual(lastMessages(turns, 2), [
-    { role: "assistant", text: "c" },
-    { role: "user", text: "third" },
-  ]);
-  assert.deepEqual(lastMessages(turns, 0), []);
 });
 
 test("formatTranscript includes prompts, replies and tool digests", () => {

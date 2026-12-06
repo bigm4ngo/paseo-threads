@@ -2,7 +2,7 @@ import type { PluginAgentPanelProps } from "@getpaseo/plugin/client";
 import { usePaseo, useRpc, useSettings } from "@getpaseo/plugin/client";
 import { Icon, Markdown, ScrollView, StreamedText, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Image, Pressable, Text, View, type ScrollView as NativeScrollView } from "react-native";
 import {
   sideCreate,
@@ -10,6 +10,7 @@ import {
   sideEdit,
   sideFile,
   sideList,
+  sideRefresh,
   sidePromote,
   sideSend,
   sideStop,
@@ -19,6 +20,7 @@ import {
   type SideChat,
   type SideMode,
 } from "../shared/contracts";
+import { contextMarker, groupChats } from "../shared/context";
 import { MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, isImageType } from "../shared/files";
 import { MergeBack } from "./MergeBack";
 import { canPickFiles, pickFiles, type PickedFile } from "./web";
@@ -89,24 +91,25 @@ export function SideChats(props: {
 
   return (
     <View style={{ flex: 1 }}>
-      <ScrollView
-        horizontal
-        style={{ flexGrow: 0 }}
-        contentContainerStyle={[s.row, { flexWrap: "nowrap", paddingHorizontal: s.pad, paddingVertical: 8 }]}
-        showsHorizontalScrollIndicator={false}
-      >
-        {all.map((chat) => (
-          <ChatChip key={chat.id} chat={chat} selected={chat.id === selected?.id} onPress={() => props.onSelect(chat.id)} />
-        ))}
-        <Button label="New" icon="Plus" onPress={() => props.onSelect(null)} tone={selected ? "default" : "primary"} />
-      </ScrollView>
+      <ChatMenu
+        chats={all}
+        currentTurn={chats.data?.currentTurn ?? null}
+        selected={selected}
+        onSelect={props.onSelect}
+      />
       {chats.error ? (
         <View style={{ paddingHorizontal: s.pad }}>
           <Notice tone="danger" text={errorText(chats.error)} />
         </View>
       ) : null}
       {selected ? (
-        <ChatView key={selected.id} chat={selected} navigation={props.navigation} onDeleted={() => props.onSelect(null)} />
+        <ChatView
+          key={selected.id}
+          chat={selected}
+          currentTurn={chats.data?.currentTurn ?? null}
+          navigation={props.navigation}
+          onDeleted={() => props.onSelect(null)}
+        />
       ) : (
         <ScrollView style={{ flex: 1 }} contentContainerStyle={[s.body, { paddingTop: 0 }]} keyboardShouldPersistTaps="handled">
           <View style={s.card}>
@@ -239,25 +242,89 @@ function AttachedFiles({ files, onChange }: { files: PickedFile[]; onChange: (fi
 const formatSize = (bytes: number) =>
   bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
-function ChatChip({ chat, selected, onPress }: { chat: SideChat; selected: boolean; onPress: () => void }) {
+/** One line for the chat header: how far into the main session this chat's context reaches. */
+function contextSummary(chat: SideChat, currentTurn: number | null): string {
+  if (chat.contextReason === "refreshed") return "Context: refresh pending, taken on your next message";
+  const last = chat.contextLog?.at(-1);
+  if (!last) return chat.messages.length ? "Context: not recorded (older chat)" : "Context: taken on your first message";
+  const of = currentTurn !== null ? ` of ${currentTurn}` : "";
+  return last.toTurn ? `Context: main session up to turn ${last.toTurn}${of}` : "Context: no main-session messages";
+}
+
+const formatTime = (ms: number) =>
+  new Date(ms).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+
+/** The chat picker: a dropdown grouped by how current each chat's main-session context is. */
+function ChatMenu(props: {
+  chats: SideChat[];
+  currentTurn: number | null;
+  selected: SideChat | null;
+  onSelect: (id: string | null) => void;
+}) {
   const s = useStyles();
+  const [open, setOpen] = useState(false);
+  const groups = groupChats(props.chats, props.currentTurn);
+  const pick = (id: string | null) => {
+    props.onSelect(id);
+    setOpen(false);
+  };
+  return (
+    <View style={{ paddingHorizontal: s.pad, paddingVertical: 8, gap: 6 }}>
+      <View style={[s.row, { flexWrap: "nowrap" }]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Side chats: ${props.selected?.title ?? "new side chat"}. Choose a side chat`}
+          accessibilityState={{ expanded: open }}
+          disabled={!props.chats.length}
+          onPress={() => setOpen(!open)}
+          style={[s.input, { flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minHeight: 34, paddingVertical: 5 }]}
+        >
+          <Icon name="MessagesSquare" size={14} color={s.c.foregroundMuted} />
+          <Text style={[s.text, { flex: 1 }]} numberOfLines={1}>
+            {props.selected?.title ?? (props.chats.length ? "New side chat" : "No side chats yet")}
+          </Text>
+          {props.chats.length ? <Text style={s.muted}>{props.chats.length}</Text> : null}
+          <Icon name={open ? "ChevronUp" : "ChevronDown"} size={14} color={s.c.foregroundMuted} />
+        </Pressable>
+        <Button label="New" icon="Plus" onPress={() => pick(null)} tone={props.selected ? "default" : "primary"} />
+      </View>
+      {open ? (
+        <View style={[s.card, { padding: 6, gap: 2 }]}>
+          <ScrollView style={{ maxHeight: 320 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+            {groups.map(({ group, chats }) => (
+              <View key={group.key} style={{ gap: 2, paddingBottom: 4 }}>
+                <Text style={[s.label, { paddingHorizontal: 8, paddingTop: 6 }]} accessibilityRole="header">
+                  {group.label}
+                </Text>
+                {chats.map((chat) => (
+                  <ChatRow key={chat.id} chat={chat} selected={chat.id === props.selected?.id} onPress={() => pick(chat.id)} />
+                ))}
+              </View>
+            ))}
+          </ScrollView>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function ChatRow({ chat, selected, onPress }: { chat: SideChat; selected: boolean; onPress: () => void }) {
+  const s = useStyles();
+  const pendingRefresh = chat.contextReason === "refreshed";
   return (
     <Pressable
-      accessibilityRole="tab"
+      accessibilityRole="button"
       accessibilityState={{ selected }}
-      accessibilityLabel={`Side chat ${chat.title}${chat.pending.length ? ", replying" : ""}`}
+      accessibilityLabel={`Side chat ${chat.title}${chat.pending.length ? ", replying" : ""}${pendingRefresh ? ", refresh pending" : ""}`}
       onPress={onPress}
       style={{
         flexDirection: "row",
         alignItems: "center",
-        gap: 5,
-        maxWidth: 220,
-        paddingHorizontal: 10,
-        paddingVertical: 5,
-        borderRadius: 999,
-        borderWidth: 1,
-        borderColor: selected ? s.c.accent : s.c.border,
-        backgroundColor: selected ? s.c.surface2 : s.c.surface1,
+        gap: 6,
+        paddingHorizontal: 8,
+        paddingVertical: 6,
+        borderRadius: 6,
+        backgroundColor: selected ? s.c.surface2 : "transparent",
       }}
     >
       <Icon
@@ -265,10 +332,24 @@ function ChatChip({ chat, selected, onPress }: { chat: SideChat; selected: boole
         size={12}
         color={chat.pending.length ? s.c.accent : s.c.foregroundMuted}
       />
-      <Text style={{ color: s.c.foreground, fontSize: 12 }} numberOfLines={1}>
+      <Text style={[s.text, { flex: 1, fontSize: 13, fontWeight: selected ? "600" : "400" }]} numberOfLines={1}>
         {chat.title}
       </Text>
+      {pendingRefresh ? <Badge text="refresh pending" tone="accent" /> : null}
     </Pressable>
+  );
+}
+
+/** A divider in the transcript where a side agent received a copy of the main session. */
+function ContextMarker({ text }: { text: string }) {
+  const s = useStyles();
+  return (
+    <View style={[s.row, { flexWrap: "nowrap", gap: 6, paddingVertical: 2 }]} accessibilityRole="text">
+      <View style={{ flex: 1, height: 1, backgroundColor: s.c.border }} />
+      <Icon name="History" size={12} color={s.c.foregroundMuted} />
+      <Text style={[s.muted, { flexShrink: 1, textAlign: "center" }]}>{text}</Text>
+      <View style={{ flex: 1, height: 1, backgroundColor: s.c.border }} />
+    </View>
   );
 }
 
@@ -276,10 +357,12 @@ type Panel = "none" | "merge" | "promote" | "delete";
 
 function ChatView({
   chat,
+  currentTurn,
   navigation,
   onDeleted,
 }: {
   chat: SideChat;
+  currentTurn: number | null;
   navigation: PluginAgentPanelProps["navigation"];
   onDeleted: () => void;
 }) {
@@ -311,6 +394,9 @@ function ChatView({
   const updating = useMutation({ mutationFn: (patch: Parameters<typeof update>[0]) => update(patch) });
   const deleting = useMutation({ mutationFn: () => remove({ id: chat.id }), onSuccess: onDeleted });
   const resend = useRpc(sideEdit);
+  const refresh = useRpc(sideRefresh);
+  const refreshing = useMutation({ mutationFn: () => refresh({ id: chat.id }) });
+  const markersAt = (index: number) => (chat.contextLog ?? []).filter((copy) => copy.atMessage === index);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const editing = useMutation({
     mutationFn: ({ index, text }: { index: number; text: string }) => resend({ id: chat.id, index, text }),
@@ -323,7 +409,7 @@ function ChatView({
     atBottom.current = true; // show the reply to what was just sent
     sending.mutate(draft.trim());
   };
-  const error = sending.error ?? stopping.error ?? updating.error ?? deleting.error ?? editing.error;
+  const error = sending.error ?? stopping.error ?? updating.error ?? deleting.error ?? editing.error ?? refreshing.error;
 
   return (
     <View style={{ flex: 1 }}>
@@ -339,9 +425,18 @@ function ChatView({
           {chat.mode === "advice" ? adviceLabel(catalog.data, chat.model) : "Work"} · {modelLabel(catalog.data, chat.model)}
           {chat.tempAgentId ? "" : " · agent asleep, wakes on the next message"}
         </Text>
+        <Text style={s.muted}>{contextSummary(chat, currentTurn)}</Text>
         <View style={s.row}>
           <Button label="Merge back" icon="GitMerge" disabled={!chat.messages.length} onPress={() => openPanel("merge")} />
           <Button label="Promote" icon="ArrowUpRight" disabled={!chat.messages.length} onPress={() => openPanel("promote")} />
+          <Button
+            label="Refresh context"
+            icon="RefreshCw"
+            accessibilityLabel="Refresh context: the next message takes the main session's latest messages"
+            busy={refreshing.isPending}
+            disabled={busy || chat.contextReason === "refreshed" || !chat.contextLog?.length}
+            onPress={() => refreshing.mutate()}
+          />
           <Button label="Delete" icon="Trash2" tone="danger" onPress={() => openPanel("delete")} />
         </View>
       </View>
@@ -376,8 +471,11 @@ function ChatView({
 
         {chat.messages.length === 0 && !busy ? <Text style={s.muted}>Ask a question below to start this side chat.</Text> : null}
         {chat.messages.map((message, index) => (
+          <Fragment key={index}>
+          {markersAt(index).map((copy) => (
+            <ContextMarker key={copy.takenAt} text={contextMarker(copy, formatTime)} />
+          ))}
           <Message
-            key={index}
             role={message.role}
             text={message.text}
             error={message.error}
@@ -400,7 +498,20 @@ function ChatView({
                 : undefined
             }
           />
+          </Fragment>
         ))}
+        {markersAt(chat.messages.length).map((copy) => (
+          <ContextMarker key={copy.takenAt} text={contextMarker(copy, formatTime)} />
+        ))}
+        {chat.contextReason && !busy ? (
+          <ContextMarker
+            text={
+              chat.contextReason === "refreshed"
+                ? "Refresh pending: your next message takes the main session's latest context"
+                : `Your next message takes the main session's latest context · ${chat.contextReason}`
+            }
+          />
+        ) : null}
         {busy ? (
           <>
             {chat.pending.map((text, index) => (

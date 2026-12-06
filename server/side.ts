@@ -4,7 +4,8 @@ import path from "node:path";
 import type { RpcInput } from "@getpaseo/plugin";
 import type { AttachmentRef, SideChat, sideCreate, sidePromote, sideUpdate } from "../shared/contracts";
 import { planFiles, withAttachmentNote, type IncomingFile } from "../shared/files";
-import { formatMessages, lastMessages } from "../shared/turns";
+import { contextWindow, type ContextReason } from "../shared/context";
+import { formatMessages } from "../shared/turns";
 import { defaultStateDir } from "./store";
 import {
   LABEL,
@@ -163,12 +164,19 @@ async function startTempAgent(paseo: PaseoApi, chat: SideChat) {
   await store.updateChat(chat.id, (c) => void (c.tempAgentId = agent.id));
 
   const attachments = [];
-  const context = lastMessages(await fetchTurns(paseo, parent.id).catch(() => []), settings().contextMessages);
-  if (context.length) {
+  const window = contextWindow(await fetchTurns(paseo, parent.id).catch(() => []), settings().contextMessages);
+  if (window.messages.length) {
     attachments.push(
-      textAttachment("Main session context", formatMessages(context, `Recent messages from "${parent.title ?? "the main session"}"`)),
+      textAttachment("Main session context", formatMessages(window.messages, `Recent messages from "${parent.title ?? "the main session"}"`)),
     );
   }
+  // Record what this agent was given, so the transcript and menu can say how current the chat is.
+  await store.updateChat(chat.id, (c) => {
+    const reason: ContextReason = c.contextReason ?? (c.contextLog?.length ? "resumed after idle" : "started");
+    const { fromTurn, toTurn, turnTime } = window;
+    c.contextLog = [...(c.contextLog ?? []), { fromTurn, toTurn, turnTime, takenAt: Date.now(), reason, atMessage: c.messages.length }];
+    c.contextReason = null;
+  });
   const earlier = chat.messages.filter((m) => m.text.trim() || m.attachments?.length).map((m) => ({ role: m.role, text: withAttachmentNote(m) }));
   if (earlier.length) attachments.push(textAttachment("Side chat so far", formatMessages(earlier, "This side chat so far")));
   return { agent, attachments };
@@ -247,6 +255,8 @@ export async function editMessage(paseo: PaseoApi, id: string, index: number, ty
   const dropped = chat.messages.slice(index).flatMap((m) => m.attachments ?? []).filter((r) => !kept.some((k) => k.file === r.file));
   await store.updateChat(id, (c) => {
     c.messages = c.messages.slice(0, index);
+    c.contextLog = c.contextLog?.filter((copy) => copy.atMessage < index);
+    c.contextReason = "edited";
     c.tempAgentId = null;
     c.mergedBackAt = null; // what was merged came from the conversation being replaced
     if (index === 0) c.title = NEW_TITLE; // the edited first message names the chat again
@@ -254,6 +264,19 @@ export async function editMessage(paseo: PaseoApi, id: string, index: number, ty
   await archiveQuietly(paseo, chat.tempAgentId);
   for (const ref of dropped) await rm(path.join(uploadsDir(id), ref.file), { force: true });
   return sendChat(paseo, id, typed, [], kept);
+}
+
+/** Retires the side agent; the next message starts a new one with the main session's latest context. */
+export async function refreshContext(paseo: PaseoApi, id: string) {
+  const chat = await store.getChat(id);
+  if (!chat) throw new Error("Side chat not found.");
+  if (chat.pending.length) throw new Error("Stop the running reply before refreshing context.");
+  await store.updateChat(id, (c) => {
+    c.tempAgentId = null;
+    c.contextReason = "refreshed";
+  });
+  await archiveQuietly(paseo, chat.tempAgentId);
+  emitChange(chat.parentAgentId);
 }
 
 /** Records a finished turn of a side-chat agent. Called from the `agent.turn.after` hook. */
@@ -327,7 +350,10 @@ export async function updateChat(paseo: PaseoApi, input: RpcInput<typeof sideUpd
     if (input.model) c.model = input.model;
     if (input.thinkingOptionId !== undefined) c.thinkingOptionId = input.thinkingOptionId;
     // The next message starts a fresh agent with the new settings and the transcript so far.
-    if (changesAgent) c.tempAgentId = null;
+    if (changesAgent) {
+      c.tempAgentId = null;
+      c.contextReason = "settings changed";
+    }
   });
   if (changesAgent) await archiveQuietly(paseo, chat.tempAgentId);
   emitChange(chat.parentAgentId);
@@ -414,7 +440,12 @@ export async function reapIdle(paseo: PaseoApi) {
   );
   for (const chat of stale) {
     await archiveQuietly(paseo, chat.tempAgentId);
-    await store.updateChat(chat.id, (c) => void (c.tempAgentId = null)).catch(() => undefined);
+    await store
+      .updateChat(chat.id, (c) => {
+        c.tempAgentId = null;
+        c.contextReason ??= "resumed after idle";
+      })
+      .catch(() => undefined);
     emitChange(chat.parentAgentId);
   }
 }

@@ -91,16 +91,6 @@ export interface ChatMessageLike {
   text: string;
 }
 
-/** The last `count` messages of a conversation, oldest first. */
-export function lastMessages(turns: readonly Turn[], count: number): ChatMessageLike[] {
-  const flat: ChatMessageLike[] = [];
-  for (const turn of turns) {
-    flat.push({ role: "user", text: turn.userText });
-    if (turn.assistantText) flat.push({ role: "assistant", text: turn.assistantText });
-  }
-  return count <= 0 ? [] : flat.slice(-count);
-}
-
 export function formatMessages(messages: readonly ChatMessageLike[], heading: string): string {
   const body = messages.map(
     (message) => `**${message.role === "user" ? "User" : "Assistant"}:**\n${message.text.trim()}`,

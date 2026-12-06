@@ -63,6 +63,9 @@ Each side chat runs in a hidden **background agent** in the parent's workspace. 
 - **Merge back**: edit the findings or condense them with **AI Distill**. Then **Insert into draft** (into the parent's composer; if Paseo can't reach it, the findings are copied to the clipboard instead and you're told why), **Send to parent** (queue after its current turn, or steer into it), or **Copy**.
 - **Promote**: start a full, visible agent from the transcript in the same workspace or a new git worktree. It is recorded in the fork tree.
 
+- **Main-session context**: a side agent gets a one-time copy of the main session's last N messages when it starts (on the chat's first message, and again whenever its agent is replaced after an edit, a mode or model change, an idle timeout or **Refresh context**). Each copy is recorded and shown as a marker in the transcript, such as "Context: main-session turns 11–14, taken 2 Dec 4:10 pm · refreshed". The header says how far the chat's context reaches ("up to turn 12 of 15"). **Refresh context** costs nothing on click: the next message starts a fresh side agent with the latest messages and the side chat so far.
+- **Chat menu**: side chats are listed in a dropdown grouped by context: **Current** (up to the main session's latest turn, or refresh pending), then **Up to turn N**, newest first, then **Unknown** for chats from before context was recorded.
+
 Idle side agents are archived after a timeout (configurable), and their transcripts remain. Side agents left over from a crash are found by label and archived when the plugin starts.
 
 ### Fork Tree

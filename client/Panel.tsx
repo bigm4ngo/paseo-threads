@@ -90,15 +90,17 @@ function PanelBody({ params, tab, navigation }: PluginAgentPanelProps) {
           })}
         </View>
       </View>
-      {state.tab === "side" ? (
-        // Side chats pin their header and composer and scroll only the messages, like the main chat.
+      {/* Side chats stay mounted while another tab shows, so an unsent draft survives a tab switch.
+          They pin their header and composer and scroll only the messages, like the main chat. */}
+      <View style={{ flex: 1, display: state.tab === "side" ? "flex" : "none" }}>
         <SideChats
           agentId={agentId}
           navigation={navigation}
           selectedId={state.sideChatId}
           onSelect={(sideChatId) => setState({ ...state, sideChatId })}
         />
-      ) : (
+      </View>
+      {state.tab !== "side" ? (
         <ScrollView style={{ flex: 1 }} contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
           {state.tab === "tree" ? <ForkTree agentId={agentId} navigation={navigation} /> : null}
           {state.tab === "turns" ? <Turns agentId={agentId} navigation={navigation} /> : null}
@@ -106,7 +108,7 @@ function PanelBody({ params, tab, navigation }: PluginAgentPanelProps) {
             <Handoff agentId={agentId} navigation={navigation} initialInstruction={handoffInstruction} />
           ) : null}
         </ScrollView>
-      )}
+      ) : null}
     </View>
   );
 }
