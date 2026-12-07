@@ -1,5 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
+  agentGit,
   branchCreate,
   distill,
   handoffLaunch,
@@ -24,10 +25,13 @@ import {
   threadsEvents,
   threadsSettings,
   turnsList,
+  worktreeDelete,
+  worktreeStatus,
 } from "./shared/contracts";
-import { errorText, fetchTurns, onChange, setSettings, store, type PaseoApi } from "./server/core";
+import { errorText, fetchTurns, gitInfo, loadAgent, nearbyRepos, onChange, setSettings, store, type PaseoApi } from "./server/core";
 import {
   createBranch,
+  deleteWorktree,
   launchHandoff,
   link,
   listTurns,
@@ -38,6 +42,7 @@ import {
   sendMerge,
   tree,
   unlink,
+  worktreeStatus as readWorktreeStatus,
 } from "./server/lineage";
 import {
   createChat,
@@ -122,6 +127,16 @@ export default function contribute(server: PluginServerContext) {
     return { ok: true as const };
   });
 
+  server.handle(agentGit, async ({ agentId }, { paseo }) => {
+    const { cwd } = await loadAgent(paseo, agentId);
+    const git = await gitInfo(cwd);
+    return { ...git, cwd, nearbyRepos: git.isRepo ? [] : await nearbyRepos(cwd) };
+  });
+  server.handle(worktreeStatus, ({ edgeId }) => readWorktreeStatus(edgeId));
+  server.handle(worktreeDelete, async ({ edgeId, force }, { paseo }) => {
+    await deleteWorktree(paseo, edgeId, force);
+    return { ok: true as const };
+  });
   server.handle(turnsList, ({ agentId }, { paseo }) => listTurns(paseo, agentId));
   server.handle(branchCreate, (input, { paseo }) => createBranch(paseo, input));
   server.handle(handoffPreview, (input, { paseo }) => previewHandoff(paseo, input));

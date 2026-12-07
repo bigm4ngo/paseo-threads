@@ -80,6 +80,13 @@ const edgeSchema = z.object({
   sourceSideChatId: z.string().nullable(),
   /** The prompt the child was launched with; absent on links and older records. */
   prompt: z.string().nullable().optional(),
+  /** The child's isolated copy, when it got one. `local`: a worktree Threads made inside the parent's folder;
+   *  `workspace`: a Paseo worktree workspace. */
+  worktree: z
+    .object({ kind: z.enum(["local", "workspace"]), path: z.string(), repo: z.string(), branch: z.string(), baseCommit: z.string() })
+    .nullable()
+    .optional(),
+  worktreeRemovedAt: z.number().nullable().optional(),
   mergedBackAt: z.number().nullable(),
   createdAt: z.number(),
 });
@@ -132,6 +139,8 @@ const launchTarget = {
   workspaceMode: workspaceModeSchema,
   /** Allow `same` while the source agent runs. */
   allowWhileRunning: z.boolean().default(false),
+  /** For `worktree`: an absolute path to a git repository to branch from instead of the agent's own folder. */
+  repoPath: z.string().optional(),
 };
 
 const launched = z.object({ agentId: z.string(), workspaceId: z.string() });
@@ -227,12 +236,37 @@ export const lineageLink = defineRpc({
 
 export const lineageUnlink = defineRpc({ name: "lineage.unlink", input: z.object({ edgeId: z.string() }), output: ok });
 
+/** What deleting a fork's isolated copy would lose. */
+export const worktreeStatus = defineRpc({
+  name: "worktree.status",
+  input: z.object({ edgeId: z.string() }),
+  output: z.object({ exists: z.boolean(), changedFiles: z.number(), unmergedCommits: z.number(), path: z.string() }),
+});
+
+/** Archives the fork and deletes its isolated copy. Refuses to drop unsaved work unless `force`. */
+export const worktreeDelete = defineRpc({
+  name: "worktree.delete",
+  input: z.object({ edgeId: z.string(), force: z.boolean().default(false) }),
+  output: ok,
+});
+
 // ---------- turns, branches, handoff ----------
 
 export const turnsList = defineRpc({
   name: "turns.list",
   input: z.object({ agentId: z.string() }),
   output: z.object({ turns: z.array(turnSchema), running: z.boolean(), model: z.string(), git: gitInfoSchema }),
+});
+
+/** Whether an agent's folder is a git repository, which a new worktree needs. */
+export const agentGit = defineRpc({
+  name: "agent.git",
+  input: z.object({ agentId: z.string() }),
+  /** `cwd`: the agent's folder. `nearbyRepos`: git repositories found inside it, when it is not one itself. */
+  output: gitInfoSchema.extend({
+    cwd: z.string(),
+    nearbyRepos: z.array(z.object({ path: z.string(), branch: z.string().nullable() })),
+  }),
 });
 
 export const branchCreate = defineRpc({
@@ -242,6 +276,8 @@ export const branchCreate = defineRpc({
     kind: z.enum(["fork", "branch", "edit-retry"]),
     /** History carried: turns 1..historyTurns. */
     historyTurns: z.number().int().nonnegative(),
+    /** Carry an AI-distilled brief of that history instead of the full transcript. */
+    distillHistory: z.boolean().default(false),
     prompt: z.string().min(1),
     ...launchTarget,
   }),
@@ -255,6 +291,7 @@ export const handoffPreview = defineRpc({
     range: turnRangeSchema,
     model: z.string(),
     workspaceMode: workspaceModeSchema,
+    repoPath: z.string().optional(),
     nextInstruction: z.string(),
   }),
   output: z.object({ packet: z.string(), manifest: manifestSchema, running: z.boolean(), includedTurns: z.number() }),
@@ -279,7 +316,7 @@ export const distill = defineRpc({
   input: z.object({
     /** Agent whose workspace hosts the helper and whose model is the fallback. */
     workspaceAgentId: z.string(),
-    purpose: z.enum(["merge-back", "handoff"]),
+    purpose: z.enum(["merge-back", "handoff", "history"]),
     text: z.string().min(1),
   }),
   output: z.object({ text: z.string(), model: z.string() }),

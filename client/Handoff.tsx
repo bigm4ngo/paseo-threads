@@ -32,13 +32,14 @@ export function Handoff(props: {
   const range: TurnRange =
     rangeKind === "all" ? { kind: "all" } : rangeKind === "last" ? { kind: "last", count: 5 } : { kind: "custom", turns: custom };
   const built = useQuery({
-    queryKey: ["handoff", props.agentId, range, launchOptions.model, launchOptions.workspaceMode, instruction],
+    queryKey: ["handoff", props.agentId, range, launchOptions.model, launchOptions.workspaceMode, launchOptions.repoPath, instruction],
     queryFn: () =>
       preview({
         sourceAgentId: props.agentId,
         range,
         model: launchOptions.model,
         workspaceMode: launchOptions.workspaceMode,
+        repoPath: launchOptions.repoPath,
         nextInstruction: instruction,
       }),
     enabled: Boolean(launchOptions.model),

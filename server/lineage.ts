@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import type { RpcInput } from "@getpaseo/plugin";
 import type {
@@ -21,6 +22,7 @@ import {
   gitInfo,
   latestTurnText,
   launchAgent,
+  run,
   liveHelpers,
   loadAgent,
   modelOf,
@@ -133,6 +135,51 @@ export async function unlink(edgeId: string) {
   if (edge) emitChange(edge.parentAgentId, edge.childAgentId);
 }
 
+// ---------- isolated copies ----------
+
+async function worktreeEdge(edgeId: string) {
+  const edge = await store.read((s) => s.edges.find((e) => e.id === edgeId));
+  if (!edge?.worktree) throw new Error("This fork has no isolated copy.");
+  if (edge.worktreeRemovedAt) throw new Error("This fork's isolated copy was already deleted.");
+  return { edge, worktree: edge.worktree };
+}
+
+/** Uncommitted files and commits on the fork's branch that no other branch contains. */
+export async function worktreeStatus(edgeId: string) {
+  const { worktree } = await worktreeEdge(edgeId);
+  const git = (...args: string[]) => run("git", ["-C", worktree.path, ...args], { timeout: 10_000 }).then((r) => r.stdout);
+  const exists = await stat(worktree.path).then(() => true, () => false);
+  if (!exists) return { exists, changedFiles: 0, unmergedCommits: 0, path: worktree.path };
+  const changedFiles = (await git("status", "--porcelain")).split("\n").filter(Boolean).length;
+  const unmergedCommits = Number((await git("rev-list", "--count", "HEAD", "--not", `--exclude=${worktree.branch}`, "--branches")).trim()) || 0;
+  return { exists, changedFiles, unmergedCommits, path: worktree.path };
+}
+
+/** Archives the fork and deletes its isolated copy and branch. */
+export async function deleteWorktree(paseo: PaseoApi, edgeId: string, force: boolean) {
+  const { edge, worktree } = await worktreeEdge(edgeId);
+  const status = await worktreeStatus(edgeId);
+  if (!force && (status.changedFiles || status.unmergedCommits)) {
+    throw new Error("The isolated copy has unsaved work. Confirm to delete it anyway.");
+  }
+  await paseo.agents.ref(edge.childAgentId).archive().catch(() => undefined);
+  if (worktree.kind === "workspace") {
+    // Paseo owns this worktree; archiving its workspace is how Paseo removes it.
+    const child = await paseo.agents.ref(edge.childAgentId).refresh().catch(() => null);
+    if (child?.agent.workspaceId) await paseo.workspaces.archive(child.agent.workspaceId).catch(() => undefined);
+  } else if (status.exists) {
+    await run("git", ["-C", worktree.repo, "worktree", "remove", ...(force ? ["--force"] : []), worktree.path], { timeout: 60_000 });
+  }
+  // Paseo's archive leaves the branch behind, so both kinds drop it here.
+  await run("git", ["-C", worktree.repo, "worktree", "prune"]).catch(() => undefined);
+  await run("git", ["-C", worktree.repo, "branch", force ? "-D" : "-d", worktree.branch]).catch(() => undefined);
+  await store.mutate((s) => {
+    const target = s.edges.find((e) => e.id === edgeId);
+    if (target) target.worktreeRemovedAt = Date.now();
+  });
+  emitChange(edge.parentAgentId, edge.childAgentId);
+}
+
 // ---------- turns, branches, handoff ----------
 
 export async function listTurns(paseo: PaseoApi, agentId: string) {
@@ -147,21 +194,25 @@ export async function createBranch(paseo: PaseoApi, input: RpcInput<typeof branc
   const source = await loadAgent(paseo, input.sourceAgentId);
   const history = (await fetchTurns(paseo, source.id)).slice(0, input.historyTurns);
   const sourceTitle = source.title ?? "agent";
-  const attachments = history.length
-    ? [
-        textAttachment(
-          history.length === 1 ? `History: turn 1 of "${sourceTitle}"` : `History: turns 1-${history.length} of "${sourceTitle}"`,
-          `${HISTORY_NOTE}\n\n${formatTranscript(history, `Conversation from "${sourceTitle}"`)}`,
-        ),
-      ]
+  const transcript = formatTranscript(history, `Conversation from "${sourceTitle}"`);
+  const turnsLabel = history.length === 1 ? "turn 1" : `turns 1-${history.length}`;
+  // A distilled fork gets a short brief written by a hidden helper instead of the whole transcript.
+  const body = !history.length
+    ? null
+    : input.distillHistory
+      ? `# AI-distilled summary of ${turnsLabel} of "${sourceTitle}"\n\n${(await runDistill(paseo, { workspaceAgentId: source.id, purpose: "history", text: transcript })).text}`
+      : transcript;
+  const attachments = body
+    ? [textAttachment(`History${input.distillHistory ? " (AI distilled)" : ""}: ${turnsLabel} of "${sourceTitle}"`, `${HISTORY_NOTE}\n\n${body}`)]
     : [];
   const at = input.kind === "fork" ? "" : ` at turn ${input.historyTurns + 1}`;
-  const launched = await launchAgent(paseo, {
+  const { worktree, ...launched } = await launchAgent(paseo, {
     source,
     model: input.model,
     thinkingOptionId: input.thinkingOptionId,
     workspaceMode: input.workspaceMode,
     allowWhileRunning: input.allowWhileRunning,
+    repoPath: input.repoPath,
     title: `${KIND_TITLE[input.kind]}${at}: ${sourceTitle}`.slice(0, 120),
     prompt: input.prompt,
     attachments,
@@ -177,6 +228,7 @@ export async function createBranch(paseo: PaseoApi, input: RpcInput<typeof branc
     toModel: input.model,
     sourceSideChatId: null,
     prompt: input.prompt,
+    worktree,
   });
   emitChange(source.id, launched.agentId);
   return launched;
@@ -184,7 +236,8 @@ export async function createBranch(paseo: PaseoApi, input: RpcInput<typeof branc
 
 export async function previewHandoff(paseo: PaseoApi, input: RpcInput<typeof handoffPreview>) {
   const source = await loadAgent(paseo, input.sourceAgentId);
-  const [turns, git] = await Promise.all([fetchTurns(paseo, source.id), gitInfo(source.cwd)]);
+  const repo = input.workspaceMode === "worktree" && input.repoPath?.trim() ? input.repoPath.trim() : source.cwd;
+  const [turns, git] = await Promise.all([fetchTurns(paseo, source.id), gitInfo(repo)]);
   const selected = selectTurns(turns, input.range);
   const running = source.status === "running";
   const manifest = buildManifest({
@@ -197,7 +250,7 @@ export async function previewHandoff(paseo: PaseoApi, input: RpcInput<typeof han
     dirty: git.dirty,
   });
   if (input.workspaceMode === "worktree" && !git.isRepo) {
-    manifest.warnings.unshift("The source directory is not a git repository, so a worktree cannot be created.");
+    manifest.warnings.unshift(`${repo} is not a git repository, so a worktree cannot be created.`);
   }
   const packet = buildHandoffPacket({
     sourceTitle: source.title ?? "agent",
@@ -214,12 +267,13 @@ export async function previewHandoff(paseo: PaseoApi, input: RpcInput<typeof han
 export async function launchHandoff(paseo: PaseoApi, input: RpcInput<typeof handoffLaunch>) {
   const source = await loadAgent(paseo, input.sourceAgentId);
   const prompt = input.nextInstruction.trim() || "Continue the task described in the attached handoff packet.";
-  const launched = await launchAgent(paseo, {
+  const { worktree, ...launched } = await launchAgent(paseo, {
     source,
     model: input.model,
     thinkingOptionId: input.thinkingOptionId,
     workspaceMode: input.workspaceMode,
     allowWhileRunning: input.allowWhileRunning,
+    repoPath: input.repoPath,
     title: `Handoff: ${source.title ?? "agent"}`.slice(0, 120),
     prompt,
     attachments: [textAttachment(`Handoff packet from "${source.title ?? "agent"}"`, input.packet)],
@@ -235,6 +289,7 @@ export async function launchHandoff(paseo: PaseoApi, input: RpcInput<typeof hand
     toModel: input.model,
     sourceSideChatId: null,
     prompt,
+    worktree,
   });
   emitChange(source.id, launched.agentId);
   return launched;
@@ -249,6 +304,10 @@ const DISTILL_PROMPT = {
   handoff:
     "Rewrite the attached handoff packet as a compact brief for another coding agent: goal, current state, key decisions, " +
     "files involved, and next steps. Keep exact file paths and commands. Reply with the brief only. Do not use tools.",
+  history:
+    "Condense the attached conversation into a brief for an agent that will continue it: the goal, what has been done, " +
+    "key decisions and their reasons, files involved, open problems and next steps. Keep exact file paths, commands and names. " +
+    "Reply with the brief only. Do not use tools.",
 };
 
 /** Runs a hidden helper agent once and archives it, whatever happens. */

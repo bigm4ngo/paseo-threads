@@ -4,9 +4,9 @@ import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { branchCreate, lineageLink, lineageTree, lineageUnlink, type Edge, type TreeNode } from "../shared/contracts";
+import { branchCreate, lineageLink, lineageTree, lineageUnlink, worktreeDelete, worktreeStatus, type Edge, type TreeNode } from "../shared/contracts";
 import { MergeBack } from "./MergeBack";
-import { Badge, Button, Field, LaunchOptionsEditor, Notice, errorText, modelLabel, useCatalog, useDefaultLaunch, useStyles } from "./ui";
+import { Badge, Button, Choice, Field, LaunchOptionsEditor, Notice, errorText, modelLabel, useCatalog, useDefaultLaunch, useStyles } from "./ui";
 
 const KIND_LABEL: Record<Edge["kind"], string> = {
   fork: "Fork",
@@ -94,6 +94,7 @@ function NodeRow(props: {
   const toast = useToast();
   const catalog = useCatalog();
   const unlink = useRpc(lineageUnlink);
+  const [confirming, setConfirming] = useState(false);
   const { node, edge } = props;
   const status = node.missing ? "missing" : node.archived ? "archived" : node.status;
   return (
@@ -115,6 +116,7 @@ function NodeRow(props: {
         {edge ? <Badge text={KIND_LABEL[edge.kind]} /> : <Badge text="Root" />}
         <Badge text={status} tone={node.status === "running" ? "accent" : "muted"} />
         {edge?.mergedBackAt ? <Badge text="Merged" tone="success" /> : null}
+        {edge?.worktreeRemovedAt ? <Badge text="copy deleted" /> : null}
         {node.sideChatCount ? <Badge text={`${node.sideChatCount} side chat${node.sideChatCount === 1 ? "" : "s"}`} /> : null}
       </View>
       {node.model ? <Text style={s.muted}>{modelLabel(catalog.data, node.model)}</Text> : null}
@@ -125,6 +127,14 @@ function NodeRow(props: {
             {node.workspaceName ?? ""}
             {node.workspaceKind === "worktree" ? " · worktree" : ""}
             {edge?.historyTurns != null ? ` · ${edge.historyTurns} ${edge.historyTurns === 1 ? "turn" : "turns"} carried` : ""}
+          </Text>
+        </View>
+      ) : null}
+      {edge?.worktree && !edge.worktreeRemovedAt ? (
+        <View style={s.row}>
+          <Icon name="GitBranch" size={12} color={s.c.foregroundMuted} />
+          <Text style={[s.muted, { flex: 1 }]} numberOfLines={2} selectable>
+            Isolated copy: {edge.worktree.path} ({edge.worktree.branch})
           </Text>
         </View>
       ) : null}
@@ -139,7 +149,60 @@ function NodeRow(props: {
             onPress={() => void unlink({ edgeId: edge.id }).catch((e) => toast.error(errorText(e)))}
           />
         ) : null}
+        {edge?.worktree && !edge.worktreeRemovedAt && !confirming ? (
+          <Button label="Delete isolated copy" tone="danger" icon="Trash2" onPress={() => setConfirming(true)} />
+        ) : null}
       </View>
+      {edge?.worktree && confirming ? <DeleteCopy edgeId={edge.id} onClose={() => setConfirming(false)} /> : null}
+    </View>
+  );
+}
+
+/** Confirms deleting a fork's isolated copy, warning first about work that would be lost. */
+function DeleteCopy({ edgeId, onClose }: { edgeId: string; onClose: () => void }) {
+  const s = useStyles();
+  const toast = useToast();
+  const readStatus = useRpc(worktreeStatus);
+  const remove = useRpc(worktreeDelete);
+  const status = useQuery({ queryKey: ["worktree-status", edgeId], queryFn: () => readStatus({ edgeId }), staleTime: 0 });
+  const unsaved = Boolean(status.data && (status.data.changedFiles || status.data.unmergedCommits));
+  const deleting = useMutation({
+    mutationFn: () => remove({ edgeId, force: unsaved }),
+    onSuccess: () => (toast.show("Isolated copy deleted", { variant: "success" }), onClose()),
+  });
+  const lost = status.data
+    ? [
+        status.data.changedFiles ? `${status.data.changedFiles} file${status.data.changedFiles === 1 ? "" : "s"} with uncommitted changes` : "",
+        status.data.unmergedCommits
+          ? `${status.data.unmergedCommits} commit${status.data.unmergedCommits === 1 ? "" : "s"} not on any other branch`
+          : "",
+      ].filter(Boolean)
+    : [];
+  return (
+    <View style={[s.card, { borderColor: unsaved ? s.c.statusDanger : s.c.border }]}>
+      <Text style={s.text}>
+        Delete this fork's isolated copy? The fork agent is archived, and its worktree folder and branch are deleted.
+      </Text>
+      {status.isLoading ? <Text style={s.muted}>Checking for unsaved work…</Text> : null}
+      {status.error ? <Notice tone="danger" text={errorText(status.error)} /> : null}
+      {status.data && !status.data.exists ? <Notice tone="info" text="The folder is already gone; only the record is cleaned up." /> : null}
+      {lost.length ? (
+        <Notice tone="danger" text={`This deletes work that is not saved anywhere else: ${lost.join(" and ")}. Merge it back first if you want to keep it.`} />
+      ) : status.data?.exists ? (
+        <Text style={s.muted}>No uncommitted changes or unmerged commits.</Text>
+      ) : null}
+      <View style={s.row}>
+        <Button
+          label={unsaved ? "Delete anyway" : "Delete"}
+          tone="danger"
+          icon="Trash2"
+          busy={deleting.isPending}
+          disabled={!status.data}
+          onPress={() => deleting.mutate()}
+        />
+        <Button label="Cancel" onPress={onClose} />
+      </View>
+      {deleting.error ? <Notice tone="danger" text={errorText(deleting.error)} /> : null}
     </View>
   );
 }
@@ -150,12 +213,14 @@ function ForkForm({ agentId, onDone }: { agentId: string; onDone: (agentId: stri
   const defaults = useDefaultLaunch(agentId);
   const [options, setOptions] = useState(defaults);
   const [prompt, setPrompt] = useState("");
+  const [history, setHistory] = useState<"full" | "distill" | "none">("full");
   const forking = useMutation({
     mutationFn: () =>
       create({
         sourceAgentId: agentId,
         kind: "fork",
-        historyTurns: 100_000,
+        historyTurns: history === "none" ? 0 : 100_000,
+        distillHistory: history === "distill",
         prompt: prompt.trim() || FORK_PROMPT,
         ...options,
         model: options.model || defaults.model,
@@ -164,10 +229,40 @@ function ForkForm({ agentId, onDone }: { agentId: string; onDone: (agentId: stri
   });
   return (
     <View style={s.card}>
-      <Text style={s.title}>Fork with full history</Text>
-      <Field multiline label="Opening prompt" value={prompt} onChangeText={setPrompt} placeholder={FORK_PROMPT} />
+      <Text style={s.title}>Fork this agent</Text>
+      <Choice
+        label="History"
+        value={history}
+        options={[
+          { value: "full", label: "Full history" },
+          { value: "distill", label: "AI distilled" },
+          { value: "none", label: "No history" },
+        ]}
+        onChange={setHistory}
+      />
+      <Text style={s.muted}>
+        {history === "full"
+          ? "The fork gets the whole conversation as an attachment."
+          : history === "distill"
+            ? "A hidden helper (the AI Distill model in settings) condenses the conversation into a brief first. Takes a little longer; the fork gets the brief instead of the transcript."
+            : "The fork starts fresh in the same project, with no earlier conversation."}
+      </Text>
+      <Field
+        multiline
+        label="Opening prompt"
+        value={prompt}
+        onChangeText={setPrompt}
+        placeholder={history === "none" ? "What should the fresh agent do?" : FORK_PROMPT}
+      />
       <LaunchOptionsEditor sourceAgentId={agentId} value={{ ...options, model: options.model || defaults.model }} onChange={setOptions} />
-      <Button label="Fork" tone="primary" icon="GitFork" busy={forking.isPending} onPress={() => forking.mutate()} />
+      <Button
+        label={forking.isPending && history === "distill" ? "Distilling and forking" : "Fork"}
+        tone="primary"
+        icon="GitFork"
+        busy={forking.isPending}
+        disabled={history === "none" && !prompt.trim()}
+        onPress={() => forking.mutate()}
+      />
       {forking.error ? <Notice tone="danger" text={errorText(forking.error)} /> : null}
     </View>
   );

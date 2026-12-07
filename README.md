@@ -70,7 +70,7 @@ Idle side agents are archived after a timeout (configurable), and their transcri
 
 ### Fork Tree
 
-A persistent lineage ledger of parent→child edges for `/fork`, turn branches, edit-retries, handoffs, promoted side chats, and agents linked with **Link existing agent**. Each node shows status, model, branch kind, side-chat count and workspace (worktrees are marked). Nodes open with one tap. **Merge back** on a child gathers what the child did after it branched, lets you edit or AI-distill it, and delivers it to the parent.
+**Fork this agent** starts a copy with **Full history** (the whole conversation as an attachment), **AI distilled** history (a hidden helper condenses it into a brief first, using the AI Distill model), or **No history**. A persistent lineage ledger of parent→child edges for `/fork`, turn branches, edit-retries, handoffs, promoted side chats, and agents linked with **Link existing agent**. Each node shows status, model, branch kind, side-chat count and workspace (worktrees are marked). Nodes open with one tap. A fork with an isolated copy shows its worktree path and a **Delete isolated copy** button: it archives the fork and deletes the worktree folder and branch, after a check that names any uncommitted changes or commits not on another branch and asks you to confirm deleting them. **Merge back** on a child gathers what the child did after it branched, lets you edit or AI-distill it, and delivers it to the parent.
 
 ### Turns
 
@@ -90,7 +90,7 @@ Pick the turns to carry (**All**, **Last 5**, **Custom**), the target model and 
 | Mode | Use it for | Behavior |
 | --- | --- | --- |
 | Same workspace | A sequential baton pass | Shares the directory, including uncommitted edits. Blocked while the source agent is running unless you choose **Run both anyway**. |
-| New isolated git worktree | Parallel work or experiments | Paseo creates a worktree on a new `threads/<kind>-<id>` branch from committed HEAD. Your checkout is untouched. |
+| New isolated git worktree | Parallel work or experiments | Paseo creates a worktree on a new `threads/<kind>-<id>` branch from committed HEAD. Your checkout is untouched. Needs the agent's folder to be inside a git repository. If it isn't (for example a folder holding several projects), tick **Use another git repository for the worktree**, read the warning, and pick one of the repositories found inside the folder or type an absolute path. The fork then opens as a tab in the current workspace and works in a worktree created inside the agent's folder under `.threads-worktrees/`; Paseo can't confine an agent to a subfolder, so it is told to stay inside it. |
 
 ## Settings
 

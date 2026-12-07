@@ -380,12 +380,13 @@ export async function promoteChat(paseo: PaseoApi, input: RpcInput<typeof sidePr
     `Side chat "${chat.title}" (started beside "${parent.title ?? "the main session"}")`,
   );
   const prompt = input.prompt.trim() || "Continue from the attached side chat.";
-  const launched = await launchAgent(paseo, {
+  const { worktree, ...launched } = await launchAgent(paseo, {
     source: parent,
     model: input.model,
     thinkingOptionId: input.thinkingOptionId,
     workspaceMode: input.workspaceMode,
     allowWhileRunning: input.allowWhileRunning,
+    repoPath: input.repoPath,
     title: chat.title,
     prompt,
     attachments: [textAttachment("Side chat transcript", transcript)],
@@ -401,6 +402,7 @@ export async function promoteChat(paseo: PaseoApi, input: RpcInput<typeof sidePr
     toModel: input.model,
     sourceSideChatId: chat.id,
     prompt,
+    worktree,
   });
   await store.updateChat(chat.id, (c) => {
     c.promotedAgentId = launched.agentId;

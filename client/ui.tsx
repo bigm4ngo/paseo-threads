@@ -1,10 +1,11 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useAgent, usePaseo } from "@getpaseo/plugin/client";
+import { useAgent, usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, Text, View, type NativeSyntheticEvent, type TextInputKeyPressEventData, type TextInputProps } from "react-native";
 import { chatKeyAction, type ChatKey } from "../shared/keys";
+import { agentGit } from "../shared/contracts";
 import { filterModels } from "../shared/models";
 import { readOnlyModeId } from "../shared/modes";
 import { onPasteFiles, type PickedFile } from "./web";
@@ -401,6 +402,8 @@ export interface LaunchOptions {
   thinkingOptionId: string | null;
   workspaceMode: "same" | "worktree";
   allowWhileRunning: boolean;
+  /** A repository to branch the worktree from, when the agent's own folder is not one. */
+  repoPath?: string;
 }
 
 export function LaunchOptionsEditor(props: {
@@ -411,6 +414,17 @@ export function LaunchOptionsEditor(props: {
   const s = useStyles();
   const running = useAgent(props.sourceAgentId, (agent) => agent.status === "running");
   const set = (patch: Partial<LaunchOptions>) => props.onChange({ ...props.value, ...patch });
+  const readGit = useRpc(agentGit);
+  const git = useQuery({ queryKey: ["agent-git", props.sourceAgentId], queryFn: () => readGit({ agentId: props.sourceAgentId }) });
+  const noRepo = git.data?.isRepo === false;
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [customPath, setCustomPath] = useState("");
+  const unlocked = noRepo && acknowledged;
+  // A folder outside git can only get a worktree from a repository the user chose explicitly.
+  useEffect(() => {
+    if (noRepo && props.value.workspaceMode === "worktree" && !(unlocked && props.value.repoPath)) set({ workspaceMode: "same" });
+  });
+  const chooseRepo = (repoPath: string) => set({ repoPath, workspaceMode: "worktree" });
   return (
     <View style={{ gap: 10 }}>
       <ModelPicker
@@ -426,8 +440,71 @@ export function LaunchOptionsEditor(props: {
           { value: "same", label: "Same workspace" },
           { value: "worktree", label: "New isolated git worktree" },
         ]}
+        disabled={noRepo && !(unlocked && props.value.repoPath)}
         onChange={(workspaceMode) => set({ workspaceMode })}
       />
+      {noRepo ? (
+        <View style={{ gap: 8 }}>
+          <Notice
+            tone="info"
+            text={`${git.data?.cwd ?? "This agent's folder"} is not a git repository, so it cannot get an isolated worktree of its own.`}
+          />
+          <Checkbox
+            checked={acknowledged}
+            label="Use another git repository for the worktree"
+            onChange={(on) => {
+              setAcknowledged(on);
+              if (!on) set({ repoPath: undefined, workspaceMode: "same" });
+            }}
+          />
+          {acknowledged ? (
+            <View style={[s.card, { borderColor: s.c.statusWarning, gap: 8 }]}>
+              <Notice
+                tone="warning"
+                text={
+                  "Not recommended unless you know what you are doing. The fork opens as a tab here and works in a new git worktree " +
+                  "of the chosen repository at its last commit, created inside this folder under .threads-worktrees/. " +
+                  "Uncommitted changes in the repository are left out, and its edits stay in the worktree until you merge them back. " +
+                  "Paseo can't lock an agent to a subfolder, so the fork is only told to stay inside the worktree."
+                }
+              />
+              {git.data?.nearbyRepos.length ? <Text style={s.label}>Repositories in this folder</Text> : null}
+              {git.data?.nearbyRepos.map((repo) => {
+                const selected = props.value.repoPath === repo.path;
+                return (
+                  <Pressable
+                    key={repo.path}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected }}
+                    accessibilityLabel={`Use ${repo.path}`}
+                    onPress={() => chooseRepo(repo.path)}
+                    style={{ paddingVertical: 6, paddingHorizontal: 8, borderRadius: 6, backgroundColor: selected ? s.c.surface2 : "transparent" }}
+                  >
+                    <Text style={[s.text, { fontWeight: selected ? "600" : "400" }]} numberOfLines={1}>
+                      {repo.path.slice((git.data?.cwd.length ?? 0) + 1) || repo.path}
+                    </Text>
+                    {repo.branch ? <Text style={s.muted}>{repo.branch}</Text> : null}
+                  </Pressable>
+                );
+              })}
+              {git.data && !git.data.nearbyRepos.length ? <Text style={s.muted}>No git repositories found in this folder.</Text> : null}
+              <Field
+                label="Or another repository (absolute path)"
+                value={customPath}
+                onChangeText={setCustomPath}
+                placeholder="/path/to/repository"
+                autoCapitalize="none"
+                autoCorrect={false}
+                onSubmitEditing={() => customPath.trim() && chooseRepo(customPath.trim())}
+              />
+              <View style={s.row}>
+                <Button label="Use this path" disabled={!customPath.trim()} onPress={() => chooseRepo(customPath.trim())} />
+              </View>
+              {props.value.repoPath ? <Text style={s.muted}>Worktree from: {props.value.repoPath}</Text> : null}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
       <Text style={s.muted}>
         {props.value.workspaceMode === "same"
           ? "Shares this directory, including uncommitted edits. Best for a sequential baton pass."
@@ -447,6 +524,35 @@ export function LaunchOptionsEditor(props: {
         </View>
       ) : null}
     </View>
+  );
+}
+
+function Checkbox({ checked, label, onChange }: { checked: boolean; label: string; onChange: (checked: boolean) => void }) {
+  const s = useStyles();
+  return (
+    <Pressable
+      accessibilityRole="checkbox"
+      accessibilityState={{ checked }}
+      accessibilityLabel={label}
+      onPress={() => onChange(!checked)}
+      style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
+    >
+      <View
+        style={{
+          width: 18,
+          height: 18,
+          borderRadius: 4,
+          borderWidth: 1,
+          borderColor: checked ? s.c.accent : s.c.border,
+          backgroundColor: checked ? s.c.accent : s.c.surface2,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        {checked ? <Icon name="Check" size={12} color={s.c.accentForeground} /> : null}
+      </View>
+      <Text style={[s.text, { flexShrink: 1 }]}>{label}</Text>
+    </Pressable>
   );
 }
 

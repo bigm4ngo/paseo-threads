@@ -8,7 +8,7 @@ When a side chat is useful, **Merge back** sends its findings to the parent. You
 
 ## Fork tree
 
-Records which agent came from which: forks, turn branches, edit-retries, handoffs, promoted side chats, and agents you link by hand. Each node shows its status, model, branch type and workspace. You can open any node and merge a child's work back into its parent.
+Fork an agent with its full history, an AI-distilled brief of it, or no history. The fork tree records which agent came from which: forks, turn branches, edit-retries, handoffs, promoted side chats, and agents you link by hand. Each node shows its status, model, branch type and workspace. You can open any node, merge a child's work back into its parent, and delete a fork's isolated copy (its worktree folder and branch); unsaved work in it is named first and must be confirmed.
 
 ## Turns
 
@@ -20,7 +20,7 @@ Moves a task to another model or provider. Choose which turns to carry (all, the
 
 ## Safety
 
-Launching in the same workspace while the source agent is still running is blocked unless you choose to run both. A new worktree starts from committed HEAD, so uncommitted edits stay in your checkout.
+Launching in the same workspace while the source agent is still running is blocked unless you choose to run both. A new worktree starts from committed HEAD, so uncommitted edits stay in your checkout; it needs the agent's folder to be inside a git repository. When it is not, you can opt in, after a warning, to a worktree of a repository you pick inside that folder or by path; the fork opens as a tab and works in that worktree, created inside the folder under .threads-worktrees/.
 
 ## Settings
 

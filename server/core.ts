@@ -1,7 +1,9 @@
 import { execFile } from "node:child_process";
+import { readdir, stat } from "node:fs/promises";
+import path from "node:path";
 import { promisify } from "node:util";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import { threadsSettings, type ThreadsSettings } from "../shared/contracts";
+import { threadsSettings, type Edge, type ThreadsSettings } from "../shared/contracts";
 import { readOnlyModeId } from "../shared/modes";
 import { buildTurns, type TimelineEntryLike, type Turn, type WorkspaceMode } from "../shared/turns";
 import { ThreadsStore } from "./store";
@@ -101,6 +103,7 @@ export interface LaunchInput {
   prompt: string;
   attachments: Attachment[];
   branchHint: string;
+  repoPath?: string;
 }
 
 /** Starts a full agent in the source's workspace or in a new git worktree. */
@@ -112,16 +115,38 @@ export async function launchAgent(paseo: PaseoApi, input: LaunchInput) {
       "The source agent is still running in this directory. Stop it, confirm running both, or use a new worktree.",
     );
   }
+  // The user may pick another repository when the agent's own folder is not one.
+  const repo = input.workspaceMode === "worktree" ? (input.repoPath?.trim() || source.cwd) : source.cwd;
+  if (input.workspaceMode === "worktree") {
+    if (!path.isAbsolute(repo)) throw new Error(`Repository path must be absolute: ${repo}`);
+    if (!(await gitInfo(repo)).isRepo) {
+      throw new Error(
+        `${repo} is not a git repository, so it cannot get an isolated worktree. Use Same workspace, or choose a repository.`,
+      );
+    }
+  }
+  const branch = `threads/${input.branchHint}-${Date.now().toString(36)}`;
+  // A repository picked inside the agent's folder: Paseo gives each workspace one folder, so a separate
+  // worktree workspace would not open as a tab here. Instead the worktree goes inside this folder and the
+  // fork, a tab in this workspace, is told to work only in it.
+  const localWorktree = input.workspaceMode === "worktree" && Boolean(input.repoPath?.trim());
+  let systemPrompt: string | undefined;
+  let worktree: Edge["worktree"] = null;
+  if (localWorktree) {
+    const dir = path.join(source.cwd, ".threads-worktrees", `${path.basename(repo)}-${branch.split("/")[1]}`);
+    const baseCommit = (await run("git", ["-C", repo, "rev-parse", "HEAD"])).stdout.trim();
+    await run("git", ["-C", repo, "worktree", "add", "-b", branch, dir], { timeout: 60_000 });
+    worktree = { kind: "local", path: dir, repo, branch, baseCommit };
+    systemPrompt =
+      `You are working in an isolated git worktree of ${repo} at ${dir} (branch ${branch}). ` +
+      `Make every change inside ${dir} and run commands from there. Do not edit files outside it: ` +
+      `${repo} and the rest of ${source.cwd} belong to other sessions.`;
+  }
   const workspace =
-    input.workspaceMode === "same"
+    input.workspaceMode === "same" || localWorktree
       ? paseo.workspaces.ref(source.workspaceId)
       : await paseo.workspaces.create({
-          source: {
-            kind: "worktree",
-            cwd: source.cwd,
-            action: "branch-off",
-            branchName: `threads/${input.branchHint}-${Date.now().toString(36)}`,
-          },
+          source: { kind: "worktree", cwd: repo, action: "branch-off", branchName: branch },
           title: input.title,
         });
   const sameProvider = input.model.split("/")[0] === source.provider;
@@ -130,12 +155,20 @@ export async function launchAgent(paseo: PaseoApi, input: LaunchInput) {
       provider: input.model,
       thinkingOptionId: input.thinkingOptionId ?? undefined,
       modeId: sameProvider ? (source.currentModeId ?? undefined) : undefined,
+      ...(systemPrompt ? { systemPrompt } : {}),
     },
     title: input.title,
     prompt: input.prompt,
     attachments: input.attachments,
   });
-  return { agentId: agent.id, workspaceId: workspace.id };
+  if (input.workspaceMode === "worktree" && !localWorktree) {
+    const dir = (await workspace.refresh())?.workspaceDirectory;
+    if (dir) {
+      const baseCommit = (await run("git", ["-C", dir, "rev-parse", "HEAD"]).catch(() => ({ stdout: "" }))).stdout.trim();
+      worktree = { kind: "workspace", path: dir, repo, branch, baseCommit };
+    }
+  }
+  return { agentId: agent.id, workspaceId: workspace.id, worktree };
 }
 
 export const textAttachment = (title: string, text: string): Attachment => ({
@@ -147,7 +180,7 @@ export const textAttachment = (title: string, text: string): Attachment => ({
 
 // ---------- git ----------
 
-const run = promisify(execFile);
+export const run = promisify(execFile);
 
 export async function gitInfo(cwd: string | null) {
   if (!cwd) return { isRepo: false, branch: null, dirty: null };
@@ -159,6 +192,23 @@ export async function gitInfo(cwd: string | null) {
   } catch {
     return { isRepo: false, branch: null, dirty: null };
   }
+}
+
+/** Git repositories directly inside `cwd` or one level deeper; skips hidden folders and node_modules. */
+export async function nearbyRepos(cwd: string) {
+  const found: { path: string; branch: string | null }[] = [];
+  const isRepo = (dir: string) => stat(path.join(dir, ".git")).then(() => true, () => false);
+  const children = async (dir: string) =>
+    (await readdir(dir, { withFileTypes: true }).catch(() => []))
+      .filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules")
+      .map((e) => path.join(dir, e.name));
+  // shortcut: two levels and 50 results; enough for a folder of projects, widen if users keep repos deeper.
+  for (const dir of await children(cwd)) {
+    if (found.length >= 50) break;
+    if (await isRepo(dir)) found.push({ path: dir, branch: (await gitInfo(dir)).branch });
+    else for (const sub of await children(dir)) if (found.length < 50 && (await isRepo(sub))) found.push({ path: sub, branch: (await gitInfo(sub)).branch });
+  }
+  return found.sort((a, b) => a.path.localeCompare(b.path));
 }
 
 export const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
