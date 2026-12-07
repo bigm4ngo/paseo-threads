@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import type { SideChat } from "../shared/contracts";
 
 export type ThreadsTab = "side" | "tree" | "turns" | "handoff";
 
@@ -7,6 +8,7 @@ export interface Intent {
   agentId: string;
   tab: ThreadsTab;
   sideChatId?: string;
+  optimisticChat?: SideChat;
   handoffInstruction?: string;
 }
 

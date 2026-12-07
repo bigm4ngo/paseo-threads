@@ -5,7 +5,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { z } from "zod";
-import { threadsEvents } from "../shared/contracts";
+import { threadsEvents, type TreeNode, type Edge } from "../shared/contracts";
+import { removeSideChatCache, updateCurrentTurnCache, upsertSideChatCache } from "./cache-helpers";
 import { ForkTree } from "./ForkTree";
 import { Handoff } from "./Handoff";
 import { useIntent, type ThreadsTab } from "./intent";
@@ -41,14 +42,47 @@ function PanelBody({ params, tab, navigation }: PluginAgentPanelProps) {
   const title = useAgent(agentId, (a) => a.title);
   const queryClient = useQueryClient();
 
-  // Any change on the daemon (a turn ended, a branch launched) refreshes what is on screen.
-  useSubscription(threadsEvents, {}, () => {
-    void queryClient.invalidateQueries({ queryKey: ["side"] });
-    void queryClient.invalidateQueries({ queryKey: ["tree"] });
-    void queryClient.invalidateQueries({ queryKey: ["turns"] });
+  // Typed delta push: patches TanStack Query caches in place instead of invalidating everything globally.
+  useSubscription(threadsEvents, { agentId }, (event) => {
+    if (event.type === "side.upsert") {
+      if (event.parentAgentId === agentId) {
+        upsertSideChatCache(queryClient, agentId, event.chat, event.currentTurn, true);
+      }
+      return;
+    }
+    if (event.type === "side.delete") {
+      if (event.parentAgentId === agentId) {
+        removeSideChatCache(queryClient, agentId, event.chatId);
+      }
+      return;
+    }
+    if (event.type === "turns.updated") {
+      if (event.agentId === agentId) {
+        updateCurrentTurnCache(queryClient, agentId, event.turnCount);
+        void queryClient.invalidateQueries({ queryKey: ["turns", agentId], refetchType: "active" });
+      }
+      return;
+    }
+    if (event.type === "lineage.changed" || event.type === "changed") {
+      const cachedTree = queryClient.getQueryData<{ nodes: TreeNode[]; edges: Edge[] }>(["tree", agentId]);
+      const touchesTree =
+        event.agentIds.length === 0 ||
+        event.agentIds.includes(agentId) ||
+        Boolean(cachedTree?.nodes.some((n) => event.agentIds.includes(n.agentId)));
+      if (touchesTree) {
+        void queryClient.invalidateQueries({ queryKey: ["tree", agentId], refetchType: "active" });
+      }
+      if (event.type === "changed") {
+        void queryClient.invalidateQueries({ queryKey: ["side", agentId], refetchType: "active" });
+        void queryClient.invalidateQueries({ queryKey: ["turns", agentId], refetchType: "active" });
+      }
+    }
   });
 
   useIntent(agentId, (intent) => {
+    if (intent.optimisticChat) {
+      upsertSideChatCache(queryClient, agentId, intent.optimisticChat);
+    }
     if (intent.handoffInstruction !== undefined) setHandoffInstruction(intent.handoffInstruction);
     setState({ tab: intent.tab, sideChatId: intent.sideChatId ?? (intent.tab === "side" ? null : state.sideChatId) });
   });

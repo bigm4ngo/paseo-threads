@@ -1,10 +1,10 @@
 import type { PluginAgentPanelProps } from "@getpaseo/plugin/client";
-import { useRpc } from "@getpaseo/plugin/client";
+import { useAgent, useRpc } from "@getpaseo/plugin/client";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
-import { distill, handoffLaunch, handoffPreview, turnsList } from "../shared/contracts";
-import type { TurnRange } from "../shared/turns";
+import { agentGit, distill, handoffLaunch, turnsList } from "../shared/contracts";
+import { buildHandoffPacket, buildManifest, selectTurns, type TurnRange } from "../shared/turns";
 import { Button, Choice, Field, LaunchOptionsEditor, Notice, errorText, useDefaultLaunch, useStyles } from "./ui";
 
 export function Handoff(props: {
@@ -14,9 +14,10 @@ export function Handoff(props: {
 }) {
   const s = useStyles();
   const list = useRpc(turnsList);
-  const preview = useRpc(handoffPreview);
+  const readGit = useRpc(agentGit);
   const launch = useRpc(handoffLaunch);
   const runDistill = useRpc(distill);
+  const liveAgent = useAgent(props.agentId);
   const defaults = useDefaultLaunch(props.agentId);
   const [options, setOptions] = useState(defaults);
   const launchOptions = { ...options, model: options.model || defaults.model };
@@ -29,25 +30,72 @@ export function Handoff(props: {
   useEffect(() => setInstruction(props.initialInstruction), [props.initialInstruction]);
 
   const turns = useQuery({ queryKey: ["turns", props.agentId], queryFn: () => list({ agentId: props.agentId }) });
-  const range: TurnRange =
-    rangeKind === "all" ? { kind: "all" } : rangeKind === "last" ? { kind: "last", count: 5 } : { kind: "custom", turns: custom };
-  const built = useQuery({
-    queryKey: ["handoff", props.agentId, range, launchOptions.model, launchOptions.workspaceMode, launchOptions.repoPath, instruction],
-    queryFn: () =>
-      preview({
-        sourceAgentId: props.agentId,
-        range,
-        model: launchOptions.model,
-        workspaceMode: launchOptions.workspaceMode,
-        repoPath: launchOptions.repoPath,
-        nextInstruction: instruction,
-      }),
-    enabled: Boolean(launchOptions.model),
-  });
+  const gitQuery = useQuery({ queryKey: ["agent-git", props.agentId], queryFn: () => readGit({ agentId: props.agentId }) });
+  const range: TurnRange = useMemo(
+    () => (rangeKind === "all" ? { kind: "all" } : rangeKind === "last" ? { kind: "last", count: 5 } : { kind: "custom", turns: custom }),
+    [rangeKind, custom],
+  );
+
+  // Pure synchronous client-side packet & manifest build (0 RPCs per keystroke).
+  const built = useMemo(() => {
+    if (!launchOptions.model || !turns.data) return null;
+    const allTurns = turns.data.turns;
+    const selected = selectTurns(allTurns, range);
+    const fromModel =
+      turns.data.model ||
+      (liveAgent ? (liveAgent.model ? `${liveAgent.provider}/${liveAgent.model}` : liveAgent.provider) : "");
+    const sourceTitle = liveAgent?.title ?? "agent";
+    const cwd = liveAgent?.cwd ?? gitQuery.data?.cwd ?? "";
+    const running = liveAgent ? liveAgent.status === "running" : turns.data.running;
+
+    const customRepo = launchOptions.workspaceMode === "worktree" ? launchOptions.repoPath?.trim() : undefined;
+    const gitState = customRepo
+      ? {
+          isRepo:
+            gitQuery.data?.nearbyRepos.some((r) => r.path === customRepo) ||
+            customRepo.startsWith("/") ||
+            /^[A-Za-z]:[\\/]/.test(customRepo),
+          dirty: null,
+        }
+      : (turns.data.git ?? gitQuery.data ?? { isRepo: false, dirty: null });
+
+    const manifest = buildManifest({
+      turns: allTurns,
+      selected,
+      workspaceMode: launchOptions.workspaceMode,
+      fromModel,
+      toModel: launchOptions.model,
+      sourceRunning: running,
+      dirty: gitState.dirty,
+    });
+    if (launchOptions.workspaceMode === "worktree" && !gitState.isRepo) {
+      manifest.warnings.unshift(`${customRepo || cwd} is not a git repository, so a worktree cannot be created.`);
+    }
+    const generated = buildHandoffPacket({
+      sourceTitle,
+      cwd,
+      fromModel,
+      toModel: launchOptions.model,
+      selected,
+      nextInstruction: instruction,
+      manifest,
+    });
+    return { packet: generated, manifest, running, includedTurns: selected.length };
+  }, [
+    launchOptions.model,
+    launchOptions.workspaceMode,
+    launchOptions.repoPath,
+    turns.data,
+    liveAgent,
+    gitQuery.data,
+    range,
+    instruction,
+  ]);
+
   // A rebuilt packet replaces the text unless the user has edited it.
   useEffect(() => {
-    if (built.data && !edited) setPacket(built.data.packet);
-  }, [built.data, edited]);
+    if (built && !edited) setPacket(built.packet);
+  }, [built, edited]);
 
   const distilling = useMutation({
     mutationFn: () => runDistill({ workspaceAgentId: props.agentId, purpose: "handoff", text: packet }),
@@ -59,13 +107,13 @@ export function Handoff(props: {
         sourceAgentId: props.agentId,
         packet,
         nextInstruction: instruction,
-        includedTurns: built.data?.includedTurns ?? 0,
+        includedTurns: built?.includedTurns ?? 0,
         ...launchOptions,
       }),
     onSuccess: (r) => props.navigation?.openAgent({ agentId: r.agentId }),
   });
 
-  const manifest = built.data?.manifest;
+  const manifest = built?.manifest;
   return (
     <View style={{ gap: 10 }}>
       <View style={s.card}>
@@ -124,8 +172,8 @@ export function Handoff(props: {
 
       <View style={s.card}>
         <Text style={s.title}>3. Transfer manifest</Text>
-        {built.isFetching && !manifest ? <Text style={s.muted}>Building the handoff packet…</Text> : null}
-        {built.error ? <Notice tone="danger" text={errorText(built.error)} /> : null}
+        {turns.isLoading && !manifest ? <Text style={s.muted}>Building the handoff packet…</Text> : null}
+        {turns.error ? <Notice tone="danger" text={errorText(turns.error)} /> : null}
         {manifest ? (
           <>
             <Text style={s.label}>Moves</Text>

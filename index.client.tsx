@@ -1,6 +1,7 @@
 import type { PluginAgentSnapshot } from "@getpaseo/plugin";
 import type { PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
-import { branchCreate, sideCreate, threadsDisplay, type SideMode } from "./shared/contracts";
+import { branchCreate, sideCreate, threadsDisplay, type SideChat, type SideMode } from "./shared/contracts";
+import { clearOptimisticChat, markOptimisticChat, newClientId } from "./client/cache-helpers";
 import { FORK_PROMPT } from "./client/ForkTree";
 import { requestIntent, type ThreadsTab } from "./client/intent";
 import { threadsMark } from "./client/logo";
@@ -12,6 +13,11 @@ const PANEL = "threads";
 const explorer = { location: "explorer" as const };
 const modelOf = (agent: Pick<PluginAgentSnapshot, "provider" | "model">) =>
   agent.model ? `${agent.provider}/${agent.model}` : agent.provider;
+
+const titleFrom = (text: string) => {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > 60 ? `${line.slice(0, 60)}…` : line || "New side chat";
+};
 
 export default function contribute(client: PluginClientContext) {
   const removers: Array<() => void> = [];
@@ -29,11 +35,41 @@ export default function contribute(client: PluginClientContext) {
       description,
       argumentHint: "[question]",
       context: "agent",
-      async onSubmit({ args, agent, rpc, openPanel }) {
+      onSubmit({ args, agent, rpc, openPanel }) {
         const question = args.trim();
-        const chat = question ? (await rpc(sideCreate, { parentAgentId: agent.id, mode, question })).chat : null;
-        requestIntent({ agentId: agent.id, tab: "side", sideChatId: chat?.id });
+        if (!question) {
+          requestIntent({ agentId: agent.id, tab: "side" });
+          openPanel(PANEL, explorer);
+          return;
+        }
+        const clientChatId = newClientId();
+        const now = Date.now();
+        const optimisticChat: SideChat = {
+          id: clientChatId,
+          parentAgentId: agent.id,
+          workspaceId: agent.workspaceId,
+          title: titleFrom(question),
+          mode,
+          model: modelOf(agent),
+          thinkingOptionId: agent.thinkingOptionId ?? null,
+          tempAgentId: null,
+          messages: [],
+          pending: [question],
+          lastActivityAt: now,
+          promotedAgentId: null,
+          mergedBackAt: null,
+          createdAt: now,
+        };
+        markOptimisticChat(optimisticChat);
+        requestIntent({ agentId: agent.id, tab: "side", sideChatId: clientChatId, optimisticChat });
         openPanel(PANEL, explorer);
+        void rpc(sideCreate, { clientChatId, parentAgentId: agent.id, mode, question }).then(
+          () => clearOptimisticChat(clientChatId),
+          (error) => {
+            clearOptimisticChat(clientChatId);
+            console.error("[paseo-threads] sideCreate failed", error);
+          },
+        );
       },
     });
   removers.push(
@@ -102,17 +138,27 @@ export default function contribute(client: PluginClientContext) {
     }),
   );
 
-  // ---------- composer pill on every visible agent ----------
+  // ---------- composer pill on every visible agent (diffed by workspaceId to avoid thrashing) ----------
 
-  const pills = new Map<string, PluginButtonRegistration>();
+  const pills = new Map<string, { workspaceId: string; reg: PluginButtonRegistration }>();
   const lifetime = new AbortController();
+  const removePill = (agentId: string) => {
+    const existing = pills.get(agentId);
+    if (!existing) return;
+    existing.reg.remove();
+    pills.delete(agentId);
+  };
   const register = (agent: { id: string; workspaceId?: string | null; background?: boolean }) => {
-    if (lifetime.signal.aborted || !agent.workspaceId || agent.background) return;
+    if (lifetime.signal.aborted || !agent.workspaceId || agent.background) {
+      removePill(agent.id);
+      return;
+    }
     const { id: agentId, workspaceId } = agent;
-    pills.get(agentId)?.remove();
-    pills.set(
-      agentId,
-      client.addComposerPill({
+    if (pills.get(agentId)?.workspaceId === workspaceId) return;
+    removePill(agentId);
+    pills.set(agentId, {
+      workspaceId,
+      reg: client.addComposerPill({
         id: "threads",
         workspaceId,
         agentId,
@@ -123,10 +169,10 @@ export default function contribute(client: PluginClientContext) {
           behavior: { kind: "action", onPress: () => client.openPanel(PANEL, { workspaceId, agentId, location: "explorer" }) },
         },
       }),
-    );
+    });
   };
   const removeAll = () => {
-    for (const pill of pills.values()) pill.remove();
+    for (const { reg } of pills.values()) reg.remove();
     pills.clear();
   };
   void client.paseo.agents
@@ -134,15 +180,20 @@ export default function contribute(client: PluginClientContext) {
     .then(({ subscription }) => {
       subscription.subscribe({
         snapshot: ({ entries }) => {
-          removeAll();
-          for (const { agent } of entries) register(agent);
+          const present = new Set<string>();
+          for (const { agent } of entries) {
+            if (agent.workspaceId && !agent.background) present.add(agent.id);
+            register(agent);
+          }
+          for (const id of [...pills.keys()]) {
+            if (!present.has(id)) removePill(id);
+          }
         },
         update: (message) => {
           if (message.type !== "agent_update") return;
           const update = message.payload;
           if (update.kind === "upsert") return register(update.agent);
-          pills.get(update.agentId)?.remove();
-          pills.delete(update.agentId);
+          removePill(update.agentId);
         },
       });
       lifetime.signal.addEventListener("abort", () => void subscription.release(), { once: true });

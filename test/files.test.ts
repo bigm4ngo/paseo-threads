@@ -58,3 +58,15 @@ test("withAttachmentNote names attachments for agent transcripts only when there
   assert.equal(withAttachmentNote({ text: "hi", attachments: [] }), "hi");
   assert.equal(withAttachmentNote({ text: "", attachments: [{ name: "a.png" }, { name: "b.pdf" }] }), "\n\n[Attached: a.png, b.pdf]");
 });
+
+test("scanBase64 and planFiles handle whitespace-padded and large clean base64 inputs accurately", () => {
+  const raw = b64("hello world!");
+  const padded = `${raw.slice(0, 4)}\n  ${raw.slice(4, 8)}\t${raw.slice(8)}\r\n`;
+  assert.equal(base64Bytes(padded), Buffer.byteLength("hello world!"));
+  const [planned] = planFiles([{ name: "padded.txt", mimeType: "text/plain", data: padded }]);
+  assert.equal(planned?.bytes, Buffer.byteLength("hello world!"));
+
+  const clean4Mb = "A".repeat(4 * 1024 * 1024);
+  const [large] = planFiles([{ name: "big-clean.bin", mimeType: "application/octet-stream", data: clean4Mb }]);
+  assert.equal(large?.bytes, 3 * 1024 * 1024);
+});

@@ -1,5 +1,5 @@
 import type { PluginAgentPanelProps } from "@getpaseo/plugin/client";
-import { useAgent, useAgents, useRpc } from "@getpaseo/plugin/client";
+import { useAgent, useAgents, useRpc, useWorkspace } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -82,6 +82,83 @@ function statusColor(s: ReturnType<typeof useStyles>, node: TreeNode) {
   return s.c.statusSuccess;
 }
 
+function WorkspaceRowDisplay({
+  name,
+  kind,
+  cwd,
+  historyTurns,
+}: {
+  name: string | null;
+  kind: string | null;
+  cwd: string | null;
+  historyTurns?: number | null;
+}) {
+  const s = useStyles();
+  if (!name && !cwd) return null;
+  return (
+    <View style={s.row}>
+      <Icon name={kind === "worktree" ? "GitBranch" : "Folder"} size={12} color={s.c.foregroundMuted} />
+      <Text style={[s.muted, { flex: 1 }]} numberOfLines={1}>
+        {name ?? ""}
+        {kind === "worktree" ? " · worktree" : ""}
+        {historyTurns != null ? ` · ${historyTurns} ${historyTurns === 1 ? "turn" : "turns"} carried` : ""}
+      </Text>
+    </View>
+  );
+}
+
+function LiveWorkspaceMeta({
+  workspaceId,
+  fallbackName,
+  fallbackKind,
+  fallbackCwd,
+  historyTurns,
+}: {
+  workspaceId: string;
+  fallbackName: string | null;
+  fallbackKind: string | null;
+  fallbackCwd: string | null;
+  historyTurns?: number | null;
+}) {
+  const ws = useWorkspace(workspaceId);
+  return (
+    <WorkspaceRowDisplay
+      name={ws?.name ?? fallbackName}
+      kind={ws?.kind ?? fallbackKind}
+      cwd={ws?.directory ?? fallbackCwd}
+      historyTurns={historyTurns}
+    />
+  );
+}
+
+function WorkspaceMeta(props: {
+  workspaceId: string | null;
+  fallbackName: string | null;
+  fallbackKind: string | null;
+  fallbackCwd: string | null;
+  historyTurns?: number | null;
+}) {
+  if (props.workspaceId) {
+    return (
+      <LiveWorkspaceMeta
+        workspaceId={props.workspaceId}
+        fallbackName={props.fallbackName}
+        fallbackKind={props.fallbackKind}
+        fallbackCwd={props.fallbackCwd}
+        historyTurns={props.historyTurns}
+      />
+    );
+  }
+  return (
+    <WorkspaceRowDisplay
+      name={props.fallbackName}
+      kind={props.fallbackKind}
+      cwd={props.fallbackCwd}
+      historyTurns={props.historyTurns}
+    />
+  );
+}
+
 function NodeRow(props: {
   node: TreeNode;
   edge: Edge | null;
@@ -95,7 +172,23 @@ function NodeRow(props: {
   const catalog = useCatalog();
   const unlink = useRpc(lineageUnlink);
   const [confirming, setConfirming] = useState(false);
-  const { node, edge } = props;
+
+  // Hydrate live title, status, model, and workspace from client PluginClientStateSource at 0 RPC cost.
+  const liveAgent = useAgent(props.node.agentId);
+  const node: TreeNode = liveAgent
+    ? {
+        ...props.node,
+        title: liveAgent.title ?? "Untitled agent",
+        status: liveAgent.status,
+        model: liveAgent.model ? `${liveAgent.provider}/${liveAgent.model}` : liveAgent.provider,
+        archived: false,
+        missing: false,
+        workspaceId: liveAgent.workspaceId ?? props.node.workspaceId,
+        cwd: liveAgent.cwd ?? props.node.cwd,
+      }
+    : props.node;
+
+  const { edge } = props;
   const status = node.missing ? "missing" : node.archived ? "archived" : node.status;
   return (
     <View style={[s.card, { marginLeft: Math.min(props.depth, 6) * (s.compact ? 10 : 16), borderColor: props.current ? s.c.accent : s.c.border }]}>
@@ -120,16 +213,13 @@ function NodeRow(props: {
         {node.sideChatCount ? <Badge text={`${node.sideChatCount} side chat${node.sideChatCount === 1 ? "" : "s"}`} /> : null}
       </View>
       {node.model ? <Text style={s.muted}>{modelLabel(catalog.data, node.model)}</Text> : null}
-      {node.workspaceName || node.cwd ? (
-        <View style={s.row}>
-          <Icon name={node.workspaceKind === "worktree" ? "GitBranch" : "Folder"} size={12} color={s.c.foregroundMuted} />
-          <Text style={[s.muted, { flex: 1 }]} numberOfLines={1}>
-            {node.workspaceName ?? ""}
-            {node.workspaceKind === "worktree" ? " · worktree" : ""}
-            {edge?.historyTurns != null ? ` · ${edge.historyTurns} ${edge.historyTurns === 1 ? "turn" : "turns"} carried` : ""}
-          </Text>
-        </View>
-      ) : null}
+      <WorkspaceMeta
+        workspaceId={node.workspaceId}
+        fallbackName={node.workspaceName}
+        fallbackKind={node.workspaceKind}
+        fallbackCwd={node.cwd}
+        historyTurns={edge?.historyTurns}
+      />
       {edge?.worktree && !edge.worktreeRemovedAt ? (
         <View style={s.row}>
           <Icon name="GitBranch" size={12} color={s.c.foregroundMuted} />

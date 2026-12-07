@@ -3,10 +3,10 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import type { SideChat } from "../shared/contracts.ts";
+import type { Edge, SideChat } from "../shared/contracts.ts";
 import { ThreadsStore } from "../server/store.ts";
 
-const chat = (id: string): SideChat => ({
+const chat = (id: string, overrides: Partial<SideChat> = {}): SideChat => ({
   id,
   parentAgentId: "p",
   workspaceId: "w",
@@ -21,12 +21,18 @@ const chat = (id: string): SideChat => ({
   promotedAgentId: null,
   mergedBackAt: null,
   createdAt: 0,
+  ...overrides,
 });
 
-test("concurrent mutations all persist and survive a reload", async (t) => {
+test("concurrent mutations all persist in SQLite WAL and survive a reload", async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), "threads-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
   const store = new ThreadsStore(dir);
+  let reloaded: ThreadsStore | null = null;
+  t.after(async () => {
+    reloaded?.close();
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  });
   await Promise.all(
     Array.from({ length: 20 }, (_, i) => store.mutate((s) => void s.sideChats.push(chat(`c${i}`)))),
   );
@@ -40,17 +46,21 @@ test("concurrent mutations all persist and survive a reload", async (t) => {
     toModel: null,
     sourceSideChatId: null,
   });
-  const reloaded = new ThreadsStore(dir);
+  reloaded = new ThreadsStore(dir);
   assert.equal(await reloaded.read((s) => s.sideChats.length), 20);
   assert.equal(await reloaded.read((s) => s.edges[0]?.childAgentId), "b");
-  // No temp files left behind by the atomic writes.
-  assert.deepEqual(await readdir(dir), ["state.json"]);
+  const files = await readdir(dir);
+  assert.ok(files.includes("state.db"));
+  assert.equal(files.some((f) => f.endsWith(".tmp")), false);
 });
 
 test("reads return copies and updateChat rejects unknown chats", async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), "threads-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
   const store = new ThreadsStore(dir);
+  t.after(async () => {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  });
   await store.mutate((s) => void s.sideChats.push(chat("x")));
   const copy = await store.getChat("x");
   copy!.title = "changed";
@@ -60,11 +70,130 @@ test("reads return copies and updateChat rejects unknown chats", async (t) => {
   assert.deepEqual(updated.pending, ["hi"]);
 });
 
-test("a corrupt state file is moved aside, not overwritten", async (t) => {
+test("O(1) RAM indexes and single-row sync operations stay consistent across mutations", async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), "threads-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  await writeFile(path.join(dir, "state.json"), "{not json", "utf8");
   const store = new ThreadsStore(dir);
+  let reloaded: ThreadsStore | null = null;
+  t.after(async () => {
+    reloaded?.close();
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  store.insertChat(chat("c1", { parentAgentId: "root", tempAgentId: "tmp-1", lastActivityAt: 100 }));
+  store.insertChat(chat("c2", { parentAgentId: "root", tempAgentId: "tmp-2", lastActivityAt: 300, pending: ["q"] }));
+  store.insertChat(chat("c3", { parentAgentId: "child", tempAgentId: "tmp-3", lastActivityAt: 200 }));
+
+  assert.deepEqual(store.listChatsByParent("root").map((c) => c.id), ["c2", "c1"]);
+  assert.equal(store.findChatByTempAgent("tmp-1")?.id, "c1");
+  assert.deepEqual(store.listBusyChatIds(), ["c2"]);
+  assert.deepEqual(store.listIdleChatsWithTempAgent(150).map((c) => c.id), ["c1"]);
+
+  store.patchChat("c1", (c) => {
+    c.tempAgentId = "tmp-1b";
+    c.lastActivityAt = 500;
+  });
+  assert.equal(store.findChatByTempAgent("tmp-1"), undefined);
+  assert.equal(store.findChatByTempAgent("tmp-1b")?.id, "c1");
+  assert.deepEqual(store.listChatsByParent("root").map((c) => c.id), ["c1", "c2"]);
+
+  const e1 = store.insertEdge({
+    kind: "fork",
+    parentAgentId: "root",
+    childAgentId: "child",
+    historyTurns: 2,
+    workspaceMode: "same",
+    fromModel: "a/1",
+    toModel: "a/1",
+    sourceSideChatId: null,
+  });
+  store.insertEdge({
+    kind: "branch",
+    parentAgentId: "child",
+    childAgentId: "grandchild",
+    historyTurns: 1,
+    workspaceMode: "worktree",
+    fromModel: "a/1",
+    toModel: "b/2",
+    sourceSideChatId: null,
+  });
+
+  const topo = store.treeTopology("grandchild");
+  assert.equal(topo.rootAgentId, "root");
+  assert.deepEqual(topo.agentIds, ["root", "child", "grandchild"]);
+  assert.equal(topo.edges.length, 2);
+  assert.equal(topo.sideChatCounts.get("root"), 2);
+  assert.equal(topo.sideChatCounts.get("child"), 1);
+  assert.equal(topo.sideChatCounts.get("grandchild"), 0);
+
+  store.patchEdge(e1.id, (e) => {
+    e.mergedBackAt = 999;
+  });
+  assert.equal(store.getEdgeByChildSync("child")?.mergedBackAt, 999);
+
+  store.removeChat("c3");
+  assert.equal(store.findChatByTempAgent("tmp-3"), undefined);
+  store.removeEdge(e1.id);
+  assert.equal(store.getEdgeSync(e1.id), undefined);
+
+  reloaded = new ThreadsStore(dir);
+  assert.equal(reloaded.getChatSync("c1")?.tempAgentId, "tmp-1b");
+  assert.equal(reloaded.getChatSync("c3"), undefined);
+  assert.equal(reloaded.getEdgeSync(e1.id), undefined);
+  assert.equal(reloaded.getEdgeByChildSync("grandchild")?.parentAgentId, "child");
+});
+
+test("migrates legacy state.json into SQLite WAL on first load and leaves a backup", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "threads-"));
+  let store: ThreadsStore | null = null;
+  let reloaded: ThreadsStore | null = null;
+  t.after(async () => {
+    reloaded?.close();
+    store?.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const legacyEdge: Edge = {
+    id: "e-legacy",
+    kind: "fork",
+    parentAgentId: "p",
+    childAgentId: "c",
+    historyTurns: 4,
+    workspaceMode: "same",
+    fromModel: "m1",
+    toModel: "m2",
+    sourceSideChatId: null,
+    mergedBackAt: null,
+    createdAt: 10,
+  };
+  await writeFile(
+    path.join(dir, "state.json"),
+    JSON.stringify({ version: 1, sideChats: [chat("legacy-chat", { tempAgentId: "t-leg" })], edges: [legacyEdge] }),
+    "utf8",
+  );
+
+  store = new ThreadsStore(dir);
+  assert.equal(store.getChatSync("legacy-chat")?.id, "legacy-chat");
+  assert.equal(store.findChatByTempAgent("t-leg")?.id, "legacy-chat");
+  assert.equal(store.getEdgeSync("e-legacy")?.childAgentId, "c");
+
+  const files = await readdir(dir);
+  assert.ok(files.includes("state.json.migrated"));
+  assert.equal(files.includes("state.json"), false);
+
+  reloaded = new ThreadsStore(dir);
+  assert.equal(reloaded.getChatSync("legacy-chat")?.id, "legacy-chat");
+  assert.equal(reloaded.getEdgeSync("e-legacy")?.childAgentId, "c");
+});
+
+test("a corrupt legacy state file is moved aside, not overwritten", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "threads-"));
+  const store = new ThreadsStore(dir);
+  t.after(async () => {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  await writeFile(path.join(dir, "state.json"), "{not json", "utf8");
   const origError = console.error;
   console.error = () => undefined;
   try {

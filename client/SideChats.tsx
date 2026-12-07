@@ -1,8 +1,8 @@
 import type { PluginAgentPanelProps } from "@getpaseo/plugin/client";
-import { usePaseo, useRpc, useSettings } from "@getpaseo/plugin/client";
+import { useAgent, usePaseo, useRpc, useSettings } from "@getpaseo/plugin/client";
 import { Icon, Markdown, ScrollView, StreamedText, copyText, useToast } from "@getpaseo/plugin/client/ui";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Fragment, memo, useCallback, useEffect, useRef, useState } from "react";
 import { Image, Pressable, Text, View, type ScrollView as NativeScrollView } from "react-native";
 import {
   sideCreate,
@@ -10,11 +10,12 @@ import {
   sideEdit,
   sideFile,
   sideList,
-  sideRefresh,
   sidePromote,
+  sideRefresh,
   sideSend,
   sideStop,
   sideUpdate,
+  sideWarm,
   threadsSettings,
   type AttachmentRef,
   type SideChat,
@@ -22,6 +23,23 @@ import {
 } from "../shared/contracts";
 import { contextMarker, groupChats } from "../shared/context";
 import { MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, isImageType } from "../shared/files";
+import {
+  createFrameBatcher,
+  createLiveStreamState,
+  hydrateLiveFromTimeline,
+  reduceLiveEvent,
+  snapshotLiveView,
+  type LiveView,
+} from "../shared/stream";
+import {
+  clearOptimisticChat,
+  markOptimisticChat,
+  mergeOptimisticChats,
+  newClientId,
+  removeSideChatCache,
+  upsertSideChatCache,
+  type SideListData,
+} from "./cache-helpers";
 import { MergeBack } from "./MergeBack";
 import { canPickFiles, pickFiles, type PickedFile } from "./web";
 import {
@@ -32,8 +50,8 @@ import {
   Field,
   LaunchOptionsEditor,
   ModelPicker,
-  adviceLabel,
   Notice,
+  adviceLabel,
   errorText,
   modelLabel,
   useCatalog,
@@ -47,6 +65,20 @@ const MODES = [
   { value: "work" as const, label: "Work" },
 ];
 
+const titleFrom = (text: string) => {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > 60 ? `${line.slice(0, 60)}…` : line || "New side chat";
+};
+
+function toOptimisticRefs(prefix: string, files: readonly PickedFile[]): AttachmentRef[] {
+  return files.map((f, index) => ({
+    name: f.name,
+    file: `${prefix}-${index}-${f.name}`,
+    kind: isImageType(f.mimeType) ? "image" : "file",
+    mimeType: f.mimeType,
+  }));
+}
+
 export function SideChats(props: {
   agentId: string;
   navigation: PluginAgentPanelProps["navigation"];
@@ -56,33 +88,131 @@ export function SideChats(props: {
   const s = useStyles();
   const list = useRpc(sideList);
   const create = useRpc(sideCreate);
-  const [newMode, setNewMode] = useState<SideMode>("advice");
-  const catalog = useCatalog();
-  const parentModel = useDefaultLaunch(props.agentId);
-  const configured = useSettings(threadsSettings);
-  const sideModel = configured.status === "ready" ? configured.values.sideModel : "";
-  // Mirrors the server's default when the user picks nothing: the settings model, else the main chat's.
-  const defaultModel = sideModel
-    ? { model: sideModel, thinking: configured.status === "ready" ? configured.values.sideThinkingOptionId || null : null }
-    : { model: parentModel.model, thinking: parentModel.thinkingOptionId };
-  const [newModel, setNewModel] = useState<{ model: string; thinking: string | null } | null>(null);
-  const [question, setQuestion] = useState("");
-  const [newFiles, setNewFiles] = useState<PickedFile[]>([]);
-  const chats = useQuery({ queryKey: ["side", props.agentId], queryFn: () => list({ parentAgentId: props.agentId }) });
-  const creating = useMutation({
-    mutationFn: (q: string | undefined) =>
-      create({
+  const warm = useRpc(sideWarm);
+  const queryClient = useQueryClient();
+  const parentAgent = useAgent(props.agentId, (a) => ({
+    workspaceId: a.workspaceId,
+    provider: a.provider,
+    model: a.model,
+    thinkingOptionId: a.thinkingOptionId,
+  }));
+  const chats = useQuery({
+    queryKey: ["side", props.agentId],
+    queryFn: async () => mergeOptimisticChats(props.agentId, await list({ parentAgentId: props.agentId })),
+  });
+
+  const lastWarmedRef = useRef<string | null>(null);
+  const triggerWarm = useCallback(
+    (spec: { mode: SideMode; model?: string; thinkingOptionId?: string | null }, force = false) => {
+      const key = `${props.agentId}|${spec.mode}|${spec.model ?? ""}|${spec.thinkingOptionId ?? ""}`;
+      if (!force && lastWarmedRef.current === key) return;
+      lastWarmedRef.current = key;
+      void warm({
         parentAgentId: props.agentId,
-        mode: newMode,
-        question: q,
-        files: q === undefined ? undefined : newFiles.map(toWire),
-        ...(newModel ? { model: newModel.model, thinkingOptionId: newModel.thinking } : {}),
+        mode: spec.mode,
+        ...(spec.model ? { model: spec.model } : {}),
+        ...(spec.thinkingOptionId !== undefined ? { thinkingOptionId: spec.thinkingOptionId } : {}),
+      }).catch(() => undefined);
+    },
+    [props.agentId, warm],
+  );
+
+  useEffect(() => {
+    if (props.selectedId === null) lastWarmedRef.current = null;
+  }, [props.selectedId]);
+
+  const parentWorkspaceId = parentAgent?.workspaceId ?? "";
+  const creating = useMutation({
+    mutationFn: (vars: CreateVars) =>
+      create({
+        clientChatId: vars.clientChatId,
+        parentAgentId: props.agentId,
+        mode: vars.mode,
+        question: vars.question,
+        files: vars.question === undefined ? undefined : vars.files.map(toWire),
+        ...(vars.model ? { model: vars.model, thinkingOptionId: vars.thinkingOptionId } : {}),
       }),
-    onSuccess: ({ chat }) => {
-      setQuestion("");
-      setNewFiles([]);
-      props.onSelect(chat.id);
-      void chats.refetch();
+    onMutate: (vars) => {
+      const now = Date.now();
+      const hasQuestion = vars.question !== undefined;
+      const optRefs = hasQuestion ? toOptimisticRefs(`opt-${now}`, vars.files) : [];
+      if (hasQuestion) {
+        vars.files.forEach((f, idx) => {
+          const ref = optRefs[idx];
+          if (ref && ref.kind === "image") {
+            queryClient.setQueryData(["side-file", vars.clientChatId, ref.file], {
+              mimeType: f.mimeType,
+              data: f.data,
+            });
+          }
+        });
+      }
+      const typed = vars.question ?? "";
+      const optimistic: SideChat = {
+        id: vars.clientChatId,
+        parentAgentId: props.agentId,
+        workspaceId: parentWorkspaceId,
+        title: hasQuestion ? titleFrom(typed || vars.files.map((f) => f.name).join(", ")) : "New side chat",
+        mode: vars.mode,
+        model: vars.model || "pending",
+        thinkingOptionId: vars.thinkingOptionId,
+        tempAgentId: null,
+        messages: [],
+        pending: hasQuestion ? [typed] : [],
+        pendingFiles: hasQuestion ? [optRefs] : undefined,
+        lastActivityAt: now,
+        promotedAgentId: null,
+        mergedBackAt: null,
+        createdAt: now,
+      };
+      markOptimisticChat(optimistic);
+      upsertSideChatCache(queryClient, props.agentId, optimistic);
+      lastWarmedRef.current = null;
+      props.onSelect(vars.clientChatId);
+      return vars;
+    },
+    onSuccess: ({ chat }, vars) => {
+      clearOptimisticChat(vars.clientChatId);
+      const serverRefs = chat.pendingFiles?.[0] ?? [];
+      serverRefs.forEach((ref, idx) => {
+        const picked = vars.files[idx];
+        if (picked && ref.kind === "image") {
+          queryClient.setQueryData(["side-file", chat.id, ref.file], {
+            mimeType: picked.mimeType,
+            data: picked.data,
+          });
+        }
+      });
+      upsertSideChatCache(queryClient, props.agentId, chat, undefined, true);
+    },
+    onError: (error, vars) => {
+      clearOptimisticChat(vars.clientChatId);
+      if (vars.question === undefined) {
+        removeSideChatCache(queryClient, props.agentId, vars.clientChatId);
+        props.onSelect(null);
+        return;
+      }
+      const existing = queryClient
+        .getQueryData<SideListData>(["side", props.agentId])
+        ?.chats.find((c) => c.id === vars.clientChatId);
+      if (existing) {
+        const at = Date.now();
+        upsertSideChatCache(queryClient, props.agentId, {
+          ...existing,
+          pending: [],
+          pendingFiles: [],
+          messages: [
+            ...existing.messages,
+            ...existing.pending.map((text, i) => ({
+              role: "user" as const,
+              text,
+              at,
+              ...(existing.pendingFiles?.[i]?.length ? { attachments: existing.pendingFiles[i] } : {}),
+            })),
+            { role: "assistant", text: "", at, error: errorText(error) },
+          ],
+        });
+      }
     },
   });
 
@@ -109,51 +239,121 @@ export function SideChats(props: {
           currentTurn={chats.data?.currentTurn ?? null}
           navigation={props.navigation}
           onDeleted={() => props.onSelect(null)}
+          onWarm={(force) =>
+            triggerWarm(
+              { mode: selected.mode, model: selected.model, thinkingOptionId: selected.thinkingOptionId },
+              force,
+            )
+          }
         />
       ) : (
-        <ScrollView style={{ flex: 1 }} contentContainerStyle={[s.body, { paddingTop: 0 }]} keyboardShouldPersistTaps="handled">
-          <View style={s.card}>
-            <Text style={s.title}>Ask on the side</Text>
-            <Text style={s.muted}>
-              A side chat runs in a hidden agent next to this one, with its recent messages as context. The main session's
-              history stays untouched.
-            </Text>
-            <Choice label="Mode" value={newMode} options={MODES} onChange={setNewMode} />
-            <ModelPicker
-              label="Model"
-              model={(newModel ?? defaultModel).model}
-              thinking={(newModel ?? defaultModel).thinking}
-              onChange={(model, thinking) => setNewModel({ model, thinking })}
-            />
-            {newMode === "advice" && adviceLabel(catalog.data, (newModel ?? defaultModel).model) !== "Advice, read-only" ? (
-              <Notice tone="warning" text={adviceLabel(catalog.data, (newModel ?? defaultModel).model)} />
-            ) : null}
-            <AttachedFiles files={newFiles} onChange={setNewFiles} />
-            <ChatInput
-              value={question}
-              onChangeText={setQuestion}
-              onSubmit={() => (question.trim() || newFiles.length) && !creating.isPending && creating.mutate(question.trim())}
-              placeholder="Ask a side question without touching the main session…"
-              accessibilityLabel="Side question"
-              onPasteFiles={(pasted) => setNewFiles((prev) => [...prev, ...pasted])}
-            />
-            <View style={s.row}>
-              <Button
-                label="Ask"
-                tone="primary"
-                icon="Send"
-                busy={creating.isPending}
-                disabled={!question.trim() && !newFiles.length}
-                onPress={() => creating.mutate(question.trim())}
-              />
-              <AttachButton files={newFiles} onChange={setNewFiles} />
-              <Button label="Empty chat" onPress={() => creating.mutate(undefined)} disabled={creating.isPending} />
-            </View>
-            {creating.error ? <Notice tone="danger" text={errorText(creating.error)} /> : null}
-          </View>
-        </ScrollView>
+        <NewSideChatForm
+          parentModel={{
+            model: parentAgent ? (parentAgent.model ? `${parentAgent.provider}/${parentAgent.model}` : parentAgent.provider) : "",
+            thinkingOptionId: parentAgent?.thinkingOptionId ?? null,
+          }}
+          creating={creating}
+          onWarm={triggerWarm}
+        />
       )}
     </View>
+  );
+}
+
+interface CreateVars {
+  clientChatId: string;
+  question?: string;
+  files: PickedFile[];
+  mode: SideMode;
+  model: string;
+  thinkingOptionId: string | null;
+}
+
+function NewSideChatForm(props: {
+  parentModel: { model: string; thinkingOptionId: string | null };
+  creating: { isPending: boolean; error: unknown; mutate: (vars: CreateVars) => void };
+  onWarm: (spec: { mode: SideMode; model?: string; thinkingOptionId?: string | null }, force?: boolean) => void;
+}) {
+  const s = useStyles();
+  const catalog = useCatalog();
+  const configured = useSettings(threadsSettings);
+  const sideModel = configured.status === "ready" ? configured.values.sideModel : "";
+  const defaultModel = sideModel
+    ? { model: sideModel, thinking: configured.status === "ready" ? configured.values.sideThinkingOptionId || null : null }
+    : { model: props.parentModel.model, thinking: props.parentModel.thinkingOptionId };
+
+  const [newMode, setNewMode] = useState<SideMode>("advice");
+  const [newModel, setNewModel] = useState<{ model: string; thinking: string | null } | null>(null);
+  const [question, setQuestion] = useState("");
+  const [newFiles, setNewFiles] = useState<PickedFile[]>([]);
+  const effectiveModel = newModel ?? defaultModel;
+
+  useEffect(() => {
+    if (!effectiveModel.model) return;
+    props.onWarm({ mode: newMode, model: effectiveModel.model, thinkingOptionId: effectiveModel.thinking });
+  }, [newMode, effectiveModel.model, effectiveModel.thinking, props.onWarm]);
+
+  const submitCreate = (q: string | undefined) => {
+    props.creating.mutate({
+      clientChatId: newClientId(),
+      question: q,
+      files: q === undefined ? [] : newFiles,
+      mode: newMode,
+      model: effectiveModel.model,
+      thinkingOptionId: effectiveModel.thinking,
+    });
+    if (q !== undefined) {
+      setQuestion("");
+      setNewFiles([]);
+    }
+  };
+
+  return (
+    <ScrollView style={{ flex: 1 }} contentContainerStyle={[s.body, { paddingTop: 0 }]} keyboardShouldPersistTaps="handled">
+      <View style={s.card}>
+        <Text style={s.title}>Ask on the side</Text>
+        <Text style={s.muted}>
+          A side chat runs in a hidden agent next to this one, with its recent messages as context. The main session's
+          history stays untouched.
+        </Text>
+        <Choice label="Mode" value={newMode} options={MODES} onChange={setNewMode} />
+        <ModelPicker
+          label="Model"
+          model={effectiveModel.model}
+          thinking={effectiveModel.thinking}
+          onChange={(model, thinking) => setNewModel({ model, thinking })}
+        />
+        {newMode === "advice" && adviceLabel(catalog.data, effectiveModel.model) !== "Advice, read-only" ? (
+          <Notice tone="warning" text={adviceLabel(catalog.data, effectiveModel.model)} />
+        ) : null}
+        <AttachedFiles files={newFiles} onChange={setNewFiles} />
+        <ChatInput
+          value={question}
+          onChangeText={setQuestion}
+          onFocus={() =>
+            effectiveModel.model &&
+            props.onWarm({ mode: newMode, model: effectiveModel.model, thinkingOptionId: effectiveModel.thinking })
+          }
+          onSubmit={() => (question.trim() || newFiles.length) && !props.creating.isPending && submitCreate(question.trim())}
+          placeholder="Ask a side question without touching the main session…"
+          accessibilityLabel="Side question"
+          onPasteFiles={(pasted) => setNewFiles((prev) => [...prev, ...pasted])}
+        />
+        <View style={s.row}>
+          <Button
+            label="Ask"
+            tone="primary"
+            icon="Send"
+            busy={props.creating.isPending}
+            disabled={!question.trim() && !newFiles.length}
+            onPress={() => submitCreate(question.trim())}
+          />
+          <AttachButton files={newFiles} onChange={setNewFiles} />
+          <Button label="Empty chat" onPress={() => submitCreate(undefined)} disabled={props.creating.isPending} />
+        </View>
+        {props.creating.error ? <Notice tone="danger" text={errorText(props.creating.error)} /> : null}
+      </View>
+    </ScrollView>
   );
 }
 
@@ -360,56 +560,84 @@ function ChatView({
   currentTurn,
   navigation,
   onDeleted,
+  onWarm,
 }: {
   chat: SideChat;
   currentTurn: number | null;
   navigation: PluginAgentPanelProps["navigation"];
   onDeleted: () => void;
+  onWarm: (force?: boolean) => void;
 }) {
   const s = useStyles();
   const toast = useToast();
   const catalog = useCatalog();
-  const send = useRpc(sideSend);
-  const stop = useRpc(sideStop);
-  const update = useRpc(sideUpdate);
+  const queryClient = useQueryClient();
   const remove = useRpc(sideDelete);
-  const [draft, setDraft] = useState("");
+  const resend = useRpc(sideEdit);
+  const refresh = useRpc(sideRefresh);
   const [panel, setPanel] = useState<Panel>("none");
   const scroller = useRef<NativeScrollView>(null);
-  // Follow new content only while the reader is already at the bottom, like the main chat.
   const atBottom = useRef(true);
   const busy = chat.pending.length > 0;
-  // Forms open at the top of the message area, so bring them into view.
+
   const openPanel = (next: Panel) => {
     setPanel(panel === next ? "none" : next);
     if (panel !== next) scroller.current?.scrollTo({ y: 0, animated: true });
   };
 
-  const [files, setFiles] = useState<PickedFile[]>([]);
-  const sending = useMutation({
-    mutationFn: (text: string) => send({ id: chat.id, text, files: files.map(toWire) }),
-    onSuccess: () => (setDraft(""), setFiles([])),
+  const deleting = useMutation({
+    mutationFn: () => remove({ id: chat.id }),
+    onMutate: () => {
+      const prevData = queryClient.getQueryData<SideListData>(["side", chat.parentAgentId]);
+      removeSideChatCache(queryClient, chat.parentAgentId, chat.id);
+      onDeleted();
+      return { prevData };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prevData) queryClient.setQueryData(["side", chat.parentAgentId], ctx.prevData);
+    },
   });
-  const stopping = useMutation({ mutationFn: () => stop({ id: chat.id }) });
-  const updating = useMutation({ mutationFn: (patch: Parameters<typeof update>[0]) => update(patch) });
-  const deleting = useMutation({ mutationFn: () => remove({ id: chat.id }), onSuccess: onDeleted });
-  const resend = useRpc(sideEdit);
-  const refresh = useRpc(sideRefresh);
-  const refreshing = useMutation({ mutationFn: () => refresh({ id: chat.id }) });
-  const markersAt = (index: number) => (chat.contextLog ?? []).filter((copy) => copy.atMessage === index);
+
+  const refreshing = useMutation({
+    mutationFn: () => refresh({ id: chat.id }),
+    onSuccess: () => onWarm(true),
+  });
+
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const editing = useMutation({
     mutationFn: ({ index, text }: { index: number; text: string }) => resend({ id: chat.id, index, text }),
-    onSuccess: () => setEditingIndex(null),
+    onSuccess: ({ chat: updated }) => {
+      setEditingIndex(null);
+      upsertSideChatCache(queryClient, chat.parentAgentId, updated);
+    },
   });
+
+  const markersAt = (index: number) => (chat.contextLog ?? []).filter((copy) => copy.atMessage === index);
   const lastUserIndex = chat.messages.map((m) => m.role).lastIndexOf("user");
 
-  const submit = () => {
-    if (!draft.trim() && !files.length) return;
-    atBottom.current = true; // show the reply to what was just sent
-    sending.mutate(draft.trim());
-  };
-  const error = sending.error ?? stopping.error ?? updating.error ?? deleting.error ?? editing.error ?? refreshing.error;
+  const handleCopyText = useCallback(
+    (text: string) => {
+      void copyText(text).then(
+        () => toast.show("Copied"),
+        () => toast.error("Could not copy."),
+      );
+    },
+    [toast],
+  );
+  const handleStartEdit = useCallback((index: number) => setEditingIndex(index), []);
+  const handleCancelEdit = useCallback(() => setEditingIndex(null), []);
+  const handleSubmitEdit = useCallback(
+    (index: number, text: string) => {
+      atBottom.current = true;
+      editing.mutate({ index, text });
+    },
+    [editing],
+  );
+  const handleScrollBottom = useCallback(() => {
+    atBottom.current = true;
+  }, []);
+
+  const headerError = deleting.error ?? editing.error ?? refreshing.error;
 
   return (
     <View style={{ flex: 1 }}>
@@ -439,6 +667,7 @@ function ChatView({
           />
           <Button label="Delete" icon="Trash2" tone="danger" onPress={() => openPanel("delete")} />
         </View>
+        {headerError ? <Notice tone="danger" text={errorText(headerError)} /> : null}
       </View>
 
       <ScrollView
@@ -450,7 +679,6 @@ function ChatView({
         onScroll={({ nativeEvent: e }) => {
           atBottom.current = e.contentOffset.y + e.layoutMeasurement.height >= e.contentSize.height - 40;
         }}
-        // Never while a form is open at the top or a message is being edited, so the view stays put.
         onContentSizeChange={() =>
           panel === "none" && editingIndex === null && atBottom.current && scroller.current?.scrollToEnd({ animated: false })
         }
@@ -472,32 +700,25 @@ function ChatView({
         {chat.messages.length === 0 && !busy ? <Text style={s.muted}>Ask a question below to start this side chat.</Text> : null}
         {chat.messages.map((message, index) => (
           <Fragment key={index}>
-          {markersAt(index).map((copy) => (
-            <ContextMarker key={copy.takenAt} text={contextMarker(copy, formatTime)} />
-          ))}
-          <Message
-            role={message.role}
-            text={message.text}
-            error={message.error}
-            chatId={chat.id}
-            attachments={message.attachments}
-            onCopy={() => void copyText(message.text).then(() => toast.show("Copied"), () => toast.error("Could not copy."))}
-            edit={
-              message.role === "user" && !busy
-                ? {
-                    editing: editingIndex === index,
-                    replacesLater: index !== lastUserIndex,
-                    busy: editing.isPending,
-                    start: () => setEditingIndex(index),
-                    cancel: () => setEditingIndex(null),
-                    submit: (text) => {
-                      atBottom.current = true;
-                      editing.mutate({ index, text });
-                    },
-                  }
-                : undefined
-            }
-          />
+            {markersAt(index).map((copy) => (
+              <ContextMarker key={copy.takenAt} text={contextMarker(copy, formatTime)} />
+            ))}
+            <Message
+              index={index}
+              role={message.role}
+              text={message.text}
+              error={message.error}
+              chatId={chat.id}
+              attachments={message.attachments}
+              onCopyText={handleCopyText}
+              canEdit={message.role === "user" && !busy}
+              editing={editingIndex === index}
+              replacesLater={index !== lastUserIndex}
+              editBusy={editingIndex === index && editing.isPending}
+              onStartEdit={handleStartEdit}
+              onCancelEdit={handleCancelEdit}
+              onSubmitEdit={handleSubmitEdit}
+            />
           </Fragment>
         ))}
         {markersAt(chat.messages.length).map((copy) => (
@@ -517,11 +738,16 @@ function ChatView({
             {chat.pending.map((text, index) => (
               <Message
                 key={`p${index}`}
+                index={index}
                 role="user"
                 text={text}
                 chatId={chat.id}
                 attachments={chat.pendingFiles?.[index]}
-                onCopy={() => void copyText(text).then(() => toast.show("Copied"), () => toast.error("Could not copy."))}
+                onCopyText={handleCopyText}
+                canEdit={false}
+                editing={false}
+                replacesLater={false}
+                editBusy={false}
               />
             ))}
             <LiveReply tempAgentId={chat.tempAgentId} />
@@ -529,74 +755,165 @@ function ChatView({
         ) : null}
       </ScrollView>
 
-      {/* Merge back, Promote and Delete get the full height; the composer returns when they close. */}
       {panel === "none" ? (
-      <View style={[s.card, { margin: s.pad, marginTop: 0 }]}>
-        <AttachedFiles files={files} onChange={setFiles} />
-        <ChatInput
-          value={draft}
-          onChangeText={setDraft}
-          onSubmit={() => !sending.isPending && submit()}
-          placeholder={busy ? "Steer the running reply…" : "Ask a follow-up…"}
-          accessibilityLabel="Side chat message"
-          onPasteFiles={(pasted) => setFiles((prev) => [...prev, ...pasted])}
+        <SideComposer
+          chat={chat}
+          busy={busy}
+          onScrollBottom={handleScrollBottom}
+          onWarm={() => onWarm(false)}
         />
-        {/* Like the main composer's selector: applies from the next message, which starts a fresh side agent with this transcript. */}
-        <ModelPicker
-          model={chat.model}
-          thinking={chat.thinkingOptionId}
-          disabled={busy || updating.isPending}
-          onChange={(model, thinkingOptionId) => updating.mutate({ id: chat.id, model, thinkingOptionId })}
-        />
-        <View style={[s.row, { justifyContent: "space-between" }]}>
-          <Choice
-            value={chat.mode}
-            options={MODES}
-            disabled={busy || updating.isPending}
-            onChange={(mode) => updating.mutate({ id: chat.id, mode })}
-          />
-          <View style={s.row}>
-            <AttachButton files={files} onChange={setFiles} />
-            {busy ? <Button label="Stop" icon="Square" busy={stopping.isPending} onPress={() => stopping.mutate()} /> : null}
-            <Button
-              label={busy ? "Steer" : "Send"}
-              tone="primary"
-              icon={busy ? "Navigation" : "Send"}
-              busy={sending.isPending}
-              disabled={!draft.trim() && !files.length}
-              onPress={submit}
-            />
-          </View>
-        </View>
-        {error ? <Notice tone="danger" text={errorText(error)} /> : null}
-      </View>
       ) : null}
     </View>
   );
 }
 
-function Message(props: {
+/** Extracted composer with local draft/file state so typing never re-renders the message transcript. */
+function SideComposer({
+  chat,
+  busy,
+  onScrollBottom,
+  onWarm,
+}: {
+  chat: SideChat;
+  busy: boolean;
+  onScrollBottom: () => void;
+  onWarm: () => void;
+}) {
+  const s = useStyles();
+  const queryClient = useQueryClient();
+  const send = useRpc(sideSend);
+  const stop = useRpc(sideStop);
+  const update = useRpc(sideUpdate);
+  const [draft, setDraft] = useState("");
+  const [files, setFiles] = useState<PickedFile[]>([]);
+
+  const sending = useMutation({
+    mutationFn: (vars: { text: string; files: PickedFile[] }) =>
+      send({ id: chat.id, text: vars.text, files: vars.files.map(toWire) }),
+    onMutate: (vars) => {
+      const prevData = queryClient.getQueryData<SideListData>(["side", chat.parentAgentId]);
+      const optRefs = toOptimisticRefs(`opt-${Date.now()}`, vars.files);
+      vars.files.forEach((f, idx) => {
+        const ref = optRefs[idx];
+        if (ref && ref.kind === "image") {
+          queryClient.setQueryData(["side-file", chat.id, ref.file], { mimeType: f.mimeType, data: f.data });
+        }
+      });
+      const optimistic: SideChat = {
+        ...chat,
+        pending: [...chat.pending, vars.text],
+        pendingFiles: [...(chat.pendingFiles ?? chat.pending.map(() => [])), optRefs],
+        lastActivityAt: Date.now(),
+        title: chat.title === "New side chat" ? titleFrom(vars.text || vars.files.map((f) => f.name).join(", ")) : chat.title,
+      };
+      upsertSideChatCache(queryClient, chat.parentAgentId, optimistic);
+      setDraft("");
+      setFiles([]);
+      return { prevData, draftText: vars.text, draftFiles: vars.files };
+    },
+    onSuccess: ({ chat: updated }, vars) => {
+      const tailRefs = updated.pendingFiles?.at(-1) ?? [];
+      tailRefs.forEach((ref, idx) => {
+        const picked = vars.files[idx];
+        if (picked && ref.kind === "image") {
+          queryClient.setQueryData(["side-file", updated.id, ref.file], {
+            mimeType: picked.mimeType,
+            data: picked.data,
+          });
+        }
+      });
+      upsertSideChatCache(queryClient, chat.parentAgentId, updated);
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prevData) queryClient.setQueryData(["side", chat.parentAgentId], ctx.prevData);
+      if (ctx) {
+        setDraft(ctx.draftText);
+        setFiles(ctx.draftFiles);
+      }
+    },
+  });
+
+  const stopping = useMutation({ mutationFn: () => stop({ id: chat.id }) });
+  const updating = useMutation({
+    mutationFn: (patch: Parameters<typeof update>[0]) => update(patch),
+    onSuccess: ({ chat: updated }) => upsertSideChatCache(queryClient, chat.parentAgentId, updated),
+  });
+
+  const submit = () => {
+    if (!draft.trim() && !files.length) return;
+    onScrollBottom();
+    sending.mutate({ text: draft.trim(), files });
+  };
+
+  const error = sending.error ?? stopping.error ?? updating.error;
+  return (
+    <View style={[s.card, { margin: s.pad, marginTop: 0 }]}>
+      <AttachedFiles files={files} onChange={setFiles} />
+      <ChatInput
+        value={draft}
+        onChangeText={setDraft}
+        onFocus={() => {
+          if (!chat.tempAgentId) onWarm();
+        }}
+        onSubmit={() => !sending.isPending && submit()}
+        placeholder={busy ? "Steer the running reply…" : "Ask a follow-up…"}
+        accessibilityLabel="Side chat message"
+        onPasteFiles={(pasted) => setFiles((prev) => [...prev, ...pasted])}
+      />
+      <ModelPicker
+        model={chat.model}
+        thinking={chat.thinkingOptionId}
+        disabled={busy || updating.isPending}
+        onChange={(model, thinkingOptionId) => updating.mutate({ id: chat.id, model, thinkingOptionId })}
+      />
+      <View style={[s.row, { justifyContent: "space-between" }]}>
+        <Choice
+          value={chat.mode}
+          options={MODES}
+          disabled={busy || updating.isPending}
+          onChange={(mode) => updating.mutate({ id: chat.id, mode })}
+        />
+        <View style={s.row}>
+          <AttachButton files={files} onChange={setFiles} />
+          {busy ? <Button label="Stop" icon="Square" busy={stopping.isPending} onPress={() => stopping.mutate()} /> : null}
+          <Button
+            label={busy ? "Steer" : "Send"}
+            tone="primary"
+            icon={busy ? "Navigation" : "Send"}
+            busy={sending.isPending}
+            disabled={!draft.trim() && !files.length}
+            onPress={submit}
+          />
+        </View>
+      </View>
+      {error ? <Notice tone="danger" text={errorText(error)} /> : null}
+    </View>
+  );
+}
+
+const Message = memo(function MessageImpl(props: {
+  index: number;
   role: "user" | "assistant";
   text: string;
   error?: string;
-  onCopy?: () => void;
+  onCopyText?: (text: string) => void;
   chatId?: string;
   attachments?: AttachmentRef[];
-  /** Present when this sent message can be edited (no reply running). */
-  edit?: {
-    editing: boolean;
-    replacesLater: boolean;
-    busy: boolean;
-    start: () => void;
-    cancel: () => void;
-    submit: (text: string) => void;
-  };
+  canEdit: boolean;
+  editing: boolean;
+  replacesLater: boolean;
+  editBusy: boolean;
+  onStartEdit?: (index: number) => void;
+  onCancelEdit?: () => void;
+  onSubmitEdit?: (index: number, text: string) => void;
 }) {
   const s = useStyles();
   const user = props.role === "user";
   const [draft, setDraft] = useState(props.text);
-  const edit = props.edit;
-  const bubble = user && !edit?.editing; // an open editor uses the full width of the panel
+  useEffect(() => {
+    if (props.editing) setDraft(props.text);
+  }, [props.editing, props.text]);
+  const bubble = user && !props.editing;
   return (
     <View style={{ alignSelf: bubble ? "flex-end" : "stretch", maxWidth: bubble ? "90%" : "100%", gap: 2 }}>
       <View
@@ -616,48 +933,62 @@ function Message(props: {
             ))}
           </View>
         ) : null}
-        {edit?.editing ? (
+        {props.editing ? (
           <View style={{ gap: 6 }}>
             <ChatInput
               value={draft}
               onChangeText={setDraft}
-              onSubmit={() => (draft.trim() || props.attachments?.length) && !edit.busy && edit.submit(draft.trim())}
+              onSubmit={() =>
+                (draft.trim() || props.attachments?.length) && !props.editBusy && props.onSubmitEdit?.(props.index, draft.trim())
+              }
               placeholder="Edit your message…"
               accessibilityLabel="Edit message"
             />
-            {edit.replacesLater ? (
+            {props.replacesLater ? (
               <Notice tone="info" text="Resending replaces the messages after this one with a new reply." />
             ) : null}
             <View style={[s.row, { justifyContent: "flex-end" }]}>
-              <Button label="Cancel" tone="ghost" onPress={() => (setDraft(props.text), edit.cancel())} />
+              <Button label="Cancel" tone="ghost" onPress={() => (setDraft(props.text), props.onCancelEdit?.())} />
               <Button
                 label="Resend"
                 tone="primary"
                 icon="Send"
-                busy={edit.busy}
+                busy={props.editBusy}
                 disabled={!draft.trim() && !props.attachments?.length}
-                onPress={() => edit.submit(draft.trim())}
+                onPress={() => props.onSubmitEdit?.(props.index, draft.trim())}
               />
             </View>
           </View>
         ) : user ? (
-          props.text ? <Text style={s.text} selectable>{props.text}</Text> : null
+          props.text ? (
+            <Text style={s.text} selectable>
+              {props.text}
+            </Text>
+          ) : null
         ) : props.text ? (
           <Markdown>{props.text}</Markdown>
         ) : null}
         {props.error ? <Notice tone={props.error === "Stopped" ? "info" : "danger"} text={props.error} /> : null}
       </View>
-      {!edit?.editing && (props.text || edit) ? (
+      {!props.editing && (props.text || props.canEdit) ? (
         <View style={[s.row, { gap: 0, alignSelf: user ? "flex-end" : "flex-start" }]}>
-          {props.text && props.onCopy ? (
-            <Button label="Copy" tone="ghost" icon="Copy" onPress={props.onCopy} accessibilityLabel={user ? "Copy message" : "Copy reply"} />
+          {props.text && props.onCopyText ? (
+            <Button
+              label="Copy"
+              tone="ghost"
+              icon="Copy"
+              onPress={() => props.onCopyText?.(props.text)}
+              accessibilityLabel={user ? "Copy message" : "Copy reply"}
+            />
           ) : null}
-          {edit ? <Button label="Edit" tone="ghost" icon="Pencil" onPress={edit.start} accessibilityLabel="Edit message" /> : null}
+          {props.canEdit ? (
+            <Button label="Edit" tone="ghost" icon="Pencil" onPress={() => props.onStartEdit?.(props.index)} accessibilityLabel="Edit message" />
+          ) : null}
         </View>
       ) : null}
     </View>
   );
-}
+});
 
 /** An attachment shown inside a sent message, like the main chat: the picture itself, or a file tile. */
 function SentAttachment({ chatId, attachment }: { chatId: string; attachment: AttachmentRef }) {
@@ -684,7 +1015,19 @@ function SentAttachment({ chatId, attachment }: { chatId: string; attachment: At
     <View
       accessible
       accessibilityLabel={attachment.name}
-      style={[s.row, { gap: 6, paddingHorizontal: 8, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: s.c.border, backgroundColor: s.c.surface1, maxWidth: 220 }]}
+      style={[
+        s.row,
+        {
+          gap: 6,
+          paddingHorizontal: 8,
+          paddingVertical: 6,
+          borderRadius: 8,
+          borderWidth: 1,
+          borderColor: s.c.border,
+          backgroundColor: s.c.surface1,
+          maxWidth: 220,
+        },
+      ]}
     >
       <Icon name={image ? "Image" : "FileText"} size={14} color={s.c.foregroundMuted} />
       <Text style={{ color: s.c.foreground, fontSize: 12, flexShrink: 1 }} numberOfLines={1}>
@@ -694,61 +1037,62 @@ function SentAttachment({ chatId, attachment }: { chatId: string; attachment: At
   );
 }
 
-interface Live {
-  text: string;
-  tools: string[];
-  thinking: boolean;
-  permissions: { id: string; title: string }[];
-}
-
-/** Follows the hidden agent's running turn: refetches on every timeline event, with a slow poll as a safety net. */
+/**
+ * Follows the hidden agent's running turn directly via pushed `agent_stream` deltas batched to
+ * requestAnimationFrame (~16 ms, zero refetch loops or polling intervals). Fetches once on mount
+ * to hydrate mid-turn openings or on reconnect.
+ */
 function LiveReply({ tempAgentId }: { tempAgentId: string | null }) {
   const s = useStyles();
   const paseo = usePaseo();
-  const [live, setLive] = useState<Live>({ text: "", tools: [], thinking: true, permissions: [] });
+  const [live, setLive] = useState<LiveView>({ text: "", tools: [], thinking: true, done: false, permissions: [] });
   const [answering, setAnswering] = useState(false);
 
   useEffect(() => {
-    if (!tempAgentId) return;
+    if (!tempAgentId) {
+      setLive({ text: "", tools: [], thinking: true, done: false, permissions: [] });
+      return;
+    }
     const handle = paseo.agents.ref(tempAgentId);
+    const stream = createLiveStreamState(handle.pendingPermissions ?? undefined);
+    setLive(snapshotLiveView(stream));
     let disposed = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const batcher = createFrameBatcher(() => {
+      if (!disposed) setLive(snapshotLiveView(stream));
+    });
+
     const pull = async () => {
       try {
         const page = await handle.timeline.refetch({ projection: "canonical", direction: "tail", limit: 1, wholeTurns: true });
-        const items = page.entries.map((entry) => entry.item);
-        const lastUser = items.map((i) => i.type).lastIndexOf("user_message");
-        const turn = items.slice(lastUser + 1);
-        const text = turn.flatMap((i) => (i.type === "assistant_message" ? [i.text] : [])).join("\n\n");
-        const tools = turn.flatMap((i) => (i.type === "tool_call" ? [i.name] : []));
-        const pending = handle.pendingPermissions ?? [];
-        if (!disposed) {
-          setLive({
-            text,
-            tools,
-            thinking: !text,
-            permissions: pending.map((p) => ({ id: p.id, title: p.title ?? p.name ?? p.kind })),
-          });
-        }
+        if (disposed) return;
+        hydrateLiveFromTimeline(stream, page.entries, handle.pendingPermissions ?? undefined);
+        batcher.schedule();
       } catch {
-        // The next event or poll retries.
+        // Live stream events or fallback timer handle recovery.
       }
     };
-    const schedule = () => {
-      if (timer) return;
-      timer = setTimeout(() => {
-        timer = null;
+
+    const unsubscribe = handle.timeline.subscribe((ev) => {
+      if (disposed) return;
+      const inner = ev.event;
+      if (inner.type === "replacement" || inner.type === "subscription_restored" || inner.type === "error") {
         void pull();
-      }, 200);
-    };
-    const unsubscribe = handle.timeline.subscribe(schedule);
-    const poll = setInterval(() => void pull(), 2500);
+        return;
+      }
+      if (reduceLiveEvent(stream, inner)) batcher.schedule();
+    });
+
     void pull();
+    const safetyTimer = setTimeout(() => {
+      if (!disposed && stream.streamEvents === 0 && !stream.done) void pull();
+    }, 6000);
+
     return () => {
       disposed = true;
+      batcher.cancel();
+      clearTimeout(safetyTimer);
       unsubscribe();
-      clearInterval(poll);
-      if (timer) clearTimeout(timer);
     };
   }, [paseo, tempAgentId]);
 
@@ -765,12 +1109,14 @@ function LiveReply({ tempAgentId }: { tempAgentId: string | null }) {
 
   return (
     <View style={{ gap: 6 }} accessibilityLiveRegion="polite">
-      {live.text ? <StreamedText text={live.text} phase="streaming" selectable /> : null}
+      {live.text ? <StreamedText text={live.text} phase={live.done ? "complete" : "streaming"} selectable /> : null}
       <View style={s.row}>
         <Icon name="LoaderCircle" size={13} color={s.c.accent} />
         <Text style={s.muted}>
-          {live.thinking ? "Thinking…" : "Streaming…"}
-          {live.tools.length ? ` · ${live.tools.length} tool call${live.tools.length === 1 ? "" : "s"} (${live.tools.slice(-3).join(", ")})` : ""}
+          {live.done ? "Finishing…" : live.thinking ? "Thinking…" : "Streaming…"}
+          {live.tools.length
+            ? ` · ${live.tools.length} tool call${live.tools.length === 1 ? "" : "s"} (${live.tools.slice(-3).join(", ")})`
+            : ""}
         </Text>
       </View>
       {live.permissions.map((permission) => (

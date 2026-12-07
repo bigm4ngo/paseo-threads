@@ -165,6 +165,7 @@ export const sideList = defineRpc({
 export const sideCreate = defineRpc({
   name: "side.create",
   input: z.object({
+    clientChatId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
     parentAgentId: z.string(),
     mode: sideModeSchema,
     question: z.string().optional(),
@@ -173,6 +174,18 @@ export const sideCreate = defineRpc({
     thinkingOptionId: z.string().nullable().optional(),
   }),
   output: z.object({ chat: sideChatSchema }),
+});
+
+/** Pre-warms a standby side-chat agent and parent timeline cache in the background. */
+export const sideWarm = defineRpc({
+  name: "side.warm",
+  input: z.object({
+    parentAgentId: z.string(),
+    mode: sideModeSchema,
+    model: z.string().optional(),
+    thinkingOptionId: z.string().nullable().optional(),
+  }),
+  output: ok,
 });
 
 export const sideSend = defineRpc({
@@ -348,13 +361,71 @@ export const mergeSend = defineRpc({
 /** Marks a source merged after the user inserted or copied the text. */
 export const mergeMark = defineRpc({ name: "merge.mark", input: z.object({ source: mergeSourceSchema }), output: ok });
 
+/** Pre-warms a speculative detached local worktree for the chosen repository. */
+export const worktreeWarm = defineRpc({
+  name: "worktree.warm",
+  input: z.object({ sourceAgentId: z.string(), repoPath: z.string().optional() }),
+  output: ok,
+});
+
+/** Latency and pool telemetry for experimental benchmarking. */
+export const perfStats = defineRpc({
+  name: "perf.stats",
+  input: z.object({ reset: z.boolean().optional() }),
+  output: z.object({
+    spans: z.record(
+      z.string(),
+      z.object({
+        count: z.number(),
+        p50Ms: z.number(),
+        p95Ms: z.number(),
+        maxMs: z.number(),
+        lastMs: z.number(),
+      }),
+    ),
+    pool: z.object({
+      sideHits: z.number(),
+      sideMisses: z.number(),
+      sideReady: z.number(),
+      worktreeHits: z.number(),
+      worktreeMisses: z.number(),
+      worktreeReady: z.number(),
+      timelineHits: z.number(),
+      timelineMisses: z.number(),
+    }),
+  }),
+});
+
 // ---------- live updates ----------
 
 export const threadsEvents = defineSubscription({
   name: "threads.events",
-  input: z.object({}),
-  event: z.object({ type: z.literal("changed"), agentIds: z.array(z.string()) }),
+  input: z.object({ agentId: z.string().optional() }),
+  event: z.discriminatedUnion("type", [
+    z.object({
+      type: z.literal("side.upsert"),
+      parentAgentId: z.string(),
+      chat: sideChatSchema,
+      currentTurn: z.number().nullable().optional(),
+    }),
+    z.object({
+      type: z.literal("side.delete"),
+      parentAgentId: z.string(),
+      chatId: z.string(),
+    }),
+    z.object({
+      type: z.literal("turns.updated"),
+      agentId: z.string(),
+      turnCount: z.number().int().nonnegative(),
+    }),
+    z.object({
+      type: z.literal("lineage.changed"),
+      agentIds: z.array(z.string()),
+    }),
+    z.object({ type: z.literal("changed"), agentIds: z.array(z.string()) }),
+  ]),
 });
+export type ThreadsEvent = z.infer<typeof threadsEvents.event>;
 
 // ---------- settings ----------
 

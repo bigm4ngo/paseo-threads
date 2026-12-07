@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, Text, View, type NativeSyntheticEvent, type TextInputKeyPressEventData, type TextInputProps } from "react-native";
 import { chatKeyAction, type ChatKey } from "../shared/keys";
-import { agentGit } from "../shared/contracts";
+import { agentGit, worktreeWarm } from "../shared/contracts";
 import { filterModels } from "../shared/models";
 import { readOnlyModeId } from "../shared/modes";
 import { onPasteFiles, type PickedFile } from "./web";
@@ -160,6 +160,7 @@ export function ChatInput(props: {
   onSubmit: () => void;
   placeholder: string;
   accessibilityLabel: string;
+  onFocus?: () => void;
   /** Desktop and web: receives images or files pasted into the box. */
   onPasteFiles?: (files: PickedFile[]) => void;
 }) {
@@ -192,6 +193,7 @@ export function ChatInput(props: {
       placeholder={props.placeholder}
       accessibilityLabel={props.accessibilityLabel}
       accessibilityHint={Platform.OS === "web" ? "Enter sends. Ctrl+Enter adds a new line. Paste images to attach them." : undefined}
+      onFocus={props.onFocus}
       onKeyPress={Platform.OS === "web" ? onKeyPress : undefined}
       testID={testId}
       selection={cursor}
@@ -244,7 +246,8 @@ export function useCatalog() {
   const paseo = usePaseo();
   return useQuery({
     queryKey: ["catalog"],
-    staleTime: 10_000,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
     queryFn: async (): Promise<CatalogModel[]> => {
       const snapshot = await paseo.providers.snapshot();
       return snapshot.entries
@@ -413,8 +416,11 @@ export function LaunchOptionsEditor(props: {
 }) {
   const s = useStyles();
   const running = useAgent(props.sourceAgentId, (agent) => agent.status === "running");
-  const set = (patch: Partial<LaunchOptions>) => props.onChange({ ...props.value, ...patch });
+  const latestRef = useRef({ value: props.value, onChange: props.onChange });
+  latestRef.current = { value: props.value, onChange: props.onChange };
+  const set = (patch: Partial<LaunchOptions>) => latestRef.current.onChange({ ...latestRef.current.value, ...patch });
   const readGit = useRpc(agentGit);
+  const warmWorktree = useRpc(worktreeWarm);
   const git = useQuery({ queryKey: ["agent-git", props.sourceAgentId], queryFn: () => readGit({ agentId: props.sourceAgentId }) });
   const noRepo = git.data?.isRepo === false;
   const [acknowledged, setAcknowledged] = useState(false);
@@ -422,8 +428,20 @@ export function LaunchOptionsEditor(props: {
   const unlocked = noRepo && acknowledged;
   // A folder outside git can only get a worktree from a repository the user chose explicitly.
   useEffect(() => {
-    if (noRepo && props.value.workspaceMode === "worktree" && !(unlocked && props.value.repoPath)) set({ workspaceMode: "same" });
-  });
+    if (noRepo && props.value.workspaceMode === "worktree" && !(unlocked && props.value.repoPath)) {
+      latestRef.current.onChange({ ...latestRef.current.value, workspaceMode: "same" });
+    }
+  }, [noRepo, props.value.workspaceMode, props.value.repoPath, unlocked]);
+  const lastWarmed = useRef<string | null>(null);
+  useEffect(() => {
+    if (props.value.workspaceMode !== "worktree") return;
+    const repo = props.value.repoPath?.trim();
+    if (!repo) return;
+    const key = `${props.sourceAgentId}|${repo}`;
+    if (lastWarmed.current === key) return;
+    lastWarmed.current = key;
+    void warmWorktree({ sourceAgentId: props.sourceAgentId, repoPath: repo }).catch(() => undefined);
+  }, [props.sourceAgentId, props.value.workspaceMode, props.value.repoPath, warmWorktree]);
   const chooseRepo = (repoPath: string) => set({ repoPath, workspaceMode: "worktree" });
   return (
     <View style={{ gap: 10 }}>

@@ -27,11 +27,30 @@ export interface PlannedFile {
   kind: "image" | "file";
 }
 
-/** Bytes a base64 string decodes to, without decoding it. */
-export function base64Bytes(data: string): number {
-  const clean = data.replace(/\s/g, "");
+const NON_CLEAN_B64 = /[^A-Za-z0-9+/=]/;
+const INVALID_B64 = /[^A-Za-z0-9+/=\s]/;
+const WHITESPACE = /\s/g;
+
+/** Single-pass base64 validator + byte-length calculator using V8 C++ regex fast path. Returns -1 if invalid. */
+export function scanBase64(data: string): number {
+  if (!NON_CLEAN_B64.test(data)) {
+    if (data.length === 0) return 0;
+    const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+    return Math.max(0, Math.floor((data.length * 3) / 4) - padding);
+  }
+  if (INVALID_B64.test(data)) return -1;
+  const clean = data.replace(WHITESPACE, "");
+  if (clean.length === 0) return 0;
   const padding = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
-  return Math.floor((clean.length * 3) / 4) - padding;
+  return Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
+}
+
+/** Bytes a base64 string decodes to, avoiding string copies on clean base64. */
+export function base64Bytes(data: string): number {
+  const clean = !/\s/.test(data) ? data : data.replace(WHITESPACE, "");
+  if (clean.length === 0) return 0;
+  const padding = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
 }
 
 /** A file name that cannot escape its folder: no path parts, no control or odd characters. */
@@ -44,15 +63,17 @@ export function safeFileName(name: string): string {
 /** Validates attachments and sorts them into images (sent to the model) and files (saved to disk). */
 export function planFiles(files: readonly IncomingFile[]): PlannedFile[] {
   if (files.length > MAX_FILES) throw new Error(`Attach at most ${MAX_FILES} files at a time.`);
-  if (files.some((file) => !/^[A-Za-z0-9+/=\s]*$/.test(file.data))) throw new Error("An attachment is not valid base64.");
-  const planned = files.map((file) => {
-    const bytes = base64Bytes(file.data);
+  let total = 0;
+  const planned: PlannedFile[] = [];
+  for (const file of files) {
+    const bytes = scanBase64(file.data);
+    if (bytes < 0) throw new Error("An attachment is not valid base64.");
     const name = safeFileName(file.name);
     if (bytes > MAX_FILE_BYTES) throw new Error(`${name} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.`);
+    total += bytes;
     const kind: PlannedFile["kind"] = isImageType(file.mimeType) ? "image" : "file";
-    return { name, mimeType: file.mimeType, data: file.data, bytes, kind };
-  });
-  const total = planned.reduce((sum, file) => sum + file.bytes, 0);
+    planned.push({ name, mimeType: file.mimeType, data: file.data, bytes, kind });
+  }
   if (total > MAX_TOTAL_BYTES) throw new Error(`Attachments total more than ${MAX_TOTAL_BYTES / 1024 / 1024} MB.`);
   return planned;
 }
