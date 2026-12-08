@@ -256,8 +256,9 @@ export class ServerCaches {
       })
       .catch(() => undefined);
 
+    // shortcut: the daemon caps a page at 200; agents beyond that load on first use, page through them if hosts get bigger.
     void paseo.agents
-      .list({ filter: { includeBackground: true }, page: { limit: 500 }, subscribe: {} })
+      .list({ filter: { includeBackground: true }, page: { limit: 200 }, subscribe: {} })
       .then(({ entries, subscription }) => {
         if (gen !== this.bindGen) {
           void subscription.release().catch(() => undefined);
