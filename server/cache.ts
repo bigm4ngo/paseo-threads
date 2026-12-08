@@ -254,7 +254,7 @@ export class ServerCaches {
           if (entry.modes) this.readOnlyModes.set(entry.provider, readOnlyModeId(entry.modes));
         }
       })
-      .catch(() => undefined);
+      .catch((error) => console.warn("[paseo-threads] live provider modes cache unavailable:", error));
 
     // shortcut: the daemon caps a page at 200; agents beyond that load on first use, page through them if hosts get bigger.
     void paseo.agents
@@ -280,7 +280,7 @@ export class ServerCaches {
         });
         this.cleanups.push(() => void subscription.release().catch(() => undefined));
       })
-      .catch(() => undefined);
+      .catch((error) => console.warn("[paseo-threads] live agents cache unavailable:", error));
 
     void paseo.workspaces
       .list({ page: { limit: 200 }, subscribe: {} })
@@ -305,7 +305,7 @@ export class ServerCaches {
         });
         this.cleanups.push(() => void subscription.release().catch(() => undefined));
       })
-      .catch(() => undefined);
+      .catch((error) => console.warn("[paseo-threads] live workspaces cache unavailable:", error));
   }
 
   getAgentCached(agentId: string): CachedAgent | undefined {
