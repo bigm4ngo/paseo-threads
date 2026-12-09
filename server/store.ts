@@ -204,13 +204,20 @@ export class ThreadsStore {
 
       const chatRows = stmts.allChats.all() as Array<{ json: string }>;
       const edgeRows = stmts.allEdges.all() as Array<{ json: string }>;
+      // One unreadable row is skipped rather than hiding every other chat behind the JSON fallback.
       for (const row of chatRows) {
-        const chat = JSON.parse(row.json) as SideChat;
-        this.indexChat(chat, row.json);
+        try {
+          this.indexChat(JSON.parse(row.json) as SideChat, row.json);
+        } catch (error) {
+          console.error("[paseo-threads] skipped an unreadable side chat row:", error);
+        }
       }
       for (const row of edgeRows) {
-        const edge = JSON.parse(row.json) as Edge;
-        this.indexEdge(edge, row.json);
+        try {
+          this.indexEdge(JSON.parse(row.json) as Edge, row.json);
+        } catch (error) {
+          console.error("[paseo-threads] skipped an unreadable fork-tree row:", error);
+        }
       }
 
       const migrated = stmts.getMeta.get("migrated_from_json") as { value: string } | undefined;
@@ -220,6 +227,7 @@ export class ThreadsStore {
       this.loaded = true;
     } catch (error) {
       console.warn("[paseo-threads] SQLite WAL unavailable, falling back to compact atomic JSON:", error);
+      this.clearIndexes();
       this.db = null;
       this.stmts = null;
       this.useJsonFallback = true;
@@ -325,6 +333,33 @@ export class ThreadsStore {
     }
   }
 
+  /** Applies `next` in memory, then saves it; restores the previous value if saving fails. */
+  private commitChat(next: SideChat): void {
+    const prev = this.chatsById.get(next.id);
+    const json = JSON.stringify(next);
+    this.indexChat(next, json);
+    try {
+      this.persistChat(next, json);
+    } catch (error) {
+      if (prev) this.indexChat(prev);
+      else this.unindexChat(next);
+      throw error;
+    }
+  }
+
+  private commitEdge(next: Edge): void {
+    const prev = this.edgesById.get(next.id);
+    const json = JSON.stringify(next);
+    this.indexEdge(next, json);
+    try {
+      this.persistEdge(next, json);
+    } catch (error) {
+      if (prev) this.indexEdge(prev);
+      else this.unindexEdge(next);
+      throw error;
+    }
+  }
+
   private persistChat(chat: SideChat, serialized?: string): string {
     const json = serialized ?? JSON.stringify(chat);
     if (this.stmts) {
@@ -372,8 +407,7 @@ export class ThreadsStore {
   insertChat(chat: SideChat): SideChat {
     this.ensureLoaded();
     const stored = structuredClone(chat);
-    const json = this.persistChat(stored);
-    this.indexChat(stored, json);
+    this.commitChat(stored);
     return structuredClone(stored);
   }
 
@@ -383,8 +417,7 @@ export class ThreadsStore {
     if (!existing) throw new Error("Side chat not found.");
     const next = structuredClone(existing);
     change(next);
-    const json = this.persistChat(next);
-    this.indexChat(next, json);
+    this.commitChat(next);
     return structuredClone(next);
   }
 
@@ -464,8 +497,7 @@ export class ThreadsStore {
       createdAt: Date.now(),
       mergedBackAt: null,
     };
-    const json = this.persistEdge(full);
-    this.indexEdge(full, json);
+    this.commitEdge(full);
     return structuredClone(full);
   }
 
@@ -475,8 +507,7 @@ export class ThreadsStore {
     if (!existing) return undefined;
     const next = structuredClone(existing);
     change(next);
-    const json = this.persistEdge(next);
-    this.indexEdge(next, json);
+    this.commitEdge(next);
     return structuredClone(next);
   }
 

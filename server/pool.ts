@@ -144,13 +144,13 @@ export class SideAgentPool<Handle extends PoolAgentHandleLike = DefaultAgentHand
           void handle.archive().catch(() => undefined);
           return null;
         }
+        this.liveAgentIds.add(handle.id); // acquire() removes it once the chat records the agent
         if (slot.claimed) {
           return entry;
         }
         while (this.ready.size >= this.maxWarm && this.ready.size > 0) {
           this.evictOldestReady();
         }
-        this.liveAgentIds.add(handle.id);
         this.ready.set(key, entry);
         return entry;
       })

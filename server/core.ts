@@ -133,6 +133,10 @@ export async function prepareLocalWorktree(
   repo: string,
   branchHint: string,
 ): Promise<PreparedLocalWorktree> {
+  if (!path.isAbsolute(repo)) throw new Error(`Repository path must be absolute: ${repo}`);
+  if (!(await readHeadFast(repo)).isRepo) {
+    throw new Error(`${repo} is not a git repository, so it cannot get an isolated worktree.`);
+  }
   const branch = `threads/${branchHint}-${Date.now().toString(36)}-${randomUUID().slice(0, 4)}`;
   const dir = path.join(sourceCwd, ".threads-worktrees", `${path.basename(repo)}-${branch.split("/")[1]}`);
   let claimed = await worktreePool.claim(sourceCwd, repo, dir, branch);
@@ -278,12 +282,18 @@ export async function launchAgent(paseo: PaseoApi, input: LaunchInput) {
     };
 
     try {
-      return await runCreate(true);
-    } catch (error) {
-      if (callerAgentIdSupported && isCallerIdUnsupported(error)) {
-        markCallerAgentIdUnsupported();
-        return await runCreate(false);
+      try {
+        return await runCreate(true);
+      } catch (error) {
+        if (callerAgentIdSupported && isCallerIdUnsupported(error)) {
+          markCallerAgentIdUnsupported();
+          return await runCreate(false);
+        }
+        throw error;
       }
+    } catch (error) {
+      // The agent never started, so nobody will use (or delete) the isolated copy made for it.
+      if (worktree?.kind === "local") await cleanupLocalWorktree(worktree);
       throw error;
     }
   }

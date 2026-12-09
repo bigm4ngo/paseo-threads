@@ -270,6 +270,7 @@ export async function createBranch(paseo: PaseoApi, input: RpcInput<typeof branc
     onFailedAfterReady: (agentId) => {
       const existing = store.getEdgeByChildSync(agentId);
       if (existing) {
+        if (existing.worktree?.kind === "local") void cleanupLocalWorktree(existing.worktree);
         store.removeEdge(existing.id);
         emitLineageChanged(source.id, agentId);
       }

@@ -205,3 +205,23 @@ test("a corrupt legacy state file is moved aside, not overwritten", async (t) =>
   assert.ok(backup);
   assert.equal(await readFile(path.join(dir, backup!), "utf8"), "{not json");
 });
+
+test("JSON fallback saves each single-row change, not the state before it", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "threads-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(path.join(dir, "state.db")); // a folder where the database should be forces the JSON fallback
+  const store = new ThreadsStore(dir);
+  const warn = console.warn;
+  console.warn = () => undefined;
+  try {
+    store.insertChat(chat("a"));
+    store.patchChat("a", (c) => void (c.title = "renamed"));
+    store.insertEdge({ kind: "fork", parentAgentId: "p", childAgentId: "c", historyTurns: 0, workspaceMode: "same", fromModel: null, toModel: null, sourceSideChatId: null });
+  } finally {
+    console.warn = warn;
+  }
+  const saved = JSON.parse(await readFile(path.join(dir, "state.json"), "utf8"));
+  assert.deepEqual(saved.sideChats.map((c: SideChat) => c.title), ["renamed"]);
+  assert.equal(saved.edges.length, 1);
+});

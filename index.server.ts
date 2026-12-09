@@ -262,7 +262,7 @@ export default function contribute(server: PluginServerContext) {
     caches.removeWorkspace(event.workspace.id);
   });
 
-  return () => {
+  return async () => {
     stopSettings();
     removeTurnAfter();
     removeAgentArchive();
@@ -270,8 +270,8 @@ export default function contribute(server: PluginServerContext) {
     removeWorkspaceArchive();
     if (timer) clearInterval(timer);
     caches.dispose();
-    void sidePool.disposeAll();
-    void worktreePool.disposeAll();
+    // Awaited so a reload cannot stop the process before standby agents and warm worktrees are removed.
+    await Promise.allSettled([sidePool.disposeAll(), worktreePool.disposeAll()]);
     store.close();
   };
 }

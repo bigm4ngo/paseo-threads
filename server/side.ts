@@ -680,6 +680,10 @@ export async function promoteChat(paseo: PaseoApi, input: RpcInput<typeof sidePr
 
 // ---------- reaping ----------
 
+// The startup sweep only handles leftovers from an earlier plugin process. Anything newer is in
+// flight (a side agent being created or just prompted) and must not be settled or archived.
+const PROCESS_STARTED_AT = Date.now();
+
 /** Archives labelled agents no side chat claims, stale pool agents, and distill helpers left by a previous run. */
 export async function reapOrphans(paseo: PaseoApi) {
   const known = store.listAllTempAgentIds();
@@ -689,13 +693,17 @@ export async function reapOrphans(paseo: PaseoApi) {
       page: { limit: 200 },
     });
     for (const { agent } of page.entries) {
+      if (Date.parse(agent.createdAt) >= PROCESS_STARTED_AT) continue;
       if (!agent.archivedAt && !known.has(agent.id) && !liveHelpers.has(agent.id) && !sidePool.hasLiveAgent(agent.id)) {
         archiveQuietlyFireAndForget(paseo, agent.id);
       }
     }
   }
   const busy = store.listBusyChatIds();
-  for (const id of busy) await reconcile(paseo, id);
+  for (const id of busy) {
+    const chat = store.getChatSync(id);
+    if (chat && chat.lastActivityAt < PROCESS_STARTED_AT) await reconcile(paseo, id);
+  }
 }
 
 /** Archives side-chat agents and pooled warm agents/worktrees idle longer than configured TTLs. */
