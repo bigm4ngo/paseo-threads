@@ -6,7 +6,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type R
 import { Platform, Pressable, Text, View, type NativeSyntheticEvent, type TextInputKeyPressEventData, type TextInputProps } from "react-native";
 import { chatKeyAction, type ChatKey } from "../shared/keys";
 import { agentGit, worktreeWarm } from "../shared/contracts";
-import { filterModels } from "../shared/models";
+import { filterModels, snapshotEntries } from "../shared/models";
 import { readOnlyModeId } from "../shared/modes";
 import { onPasteFiles, type PickedFile } from "./web";
 
@@ -249,8 +249,7 @@ export function useCatalog() {
     staleTime: 60_000,
     refetchOnWindowFocus: false,
     queryFn: async (): Promise<CatalogModel[]> => {
-      const snapshot = await paseo.providers.snapshot();
-      return snapshot.entries
+      return snapshotEntries(await paseo.providers.snapshot())
         .filter((entry) => entry.status === "ready" && entry.enabled !== false)
         .flatMap((entry) =>
           (entry.models ?? []).map((model) => ({
