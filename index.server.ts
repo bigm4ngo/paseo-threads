@@ -29,6 +29,8 @@ import {
   turnsList,
   worktreeDelete,
   sidebarArchive,
+  sidebarWorkspacePin,
+  sidebarWorkspaceRename,
   worktreeStatus,
   worktreeWarm,
 } from "./shared/contracts.ts";
@@ -196,6 +198,14 @@ export default function contribute(server: PluginServerContext) {
   server.handle(sidebarArchive, async ({ kind, id }, { paseo }) => {
     if (kind === "workspace") await paseo.workspaces.archive(id);
     else await paseo.agents.ref(id).archive();
+    return { ok: true as const };
+  });
+  server.handle(sidebarWorkspaceRename, async ({ id, title }, { paseo }) => {
+    await paseo.workspaces.ref(id).setTitle(title);
+    return { ok: true as const };
+  });
+  server.handle(sidebarWorkspacePin, async ({ id, pinned }, { paseo }) => {
+    await paseo.workspaces.ref(id).setPinned(pinned);
     return { ok: true as const };
   });
   server.handle(worktreeDelete, async ({ edgeId, force }, { paseo }) => {

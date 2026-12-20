@@ -258,6 +258,20 @@ export const sidebarArchive = defineRpc({
   output: ok,
 });
 
+/** Renames a workspace from the Threads sidebar view (null resets to its default name). */
+export const sidebarWorkspaceRename = defineRpc({
+  name: "sidebar.workspace.rename",
+  input: z.object({ id: z.string().min(1), title: z.string().nullable() }),
+  output: ok,
+});
+
+/** Pins or unpins a workspace from the Threads sidebar view. */
+export const sidebarWorkspacePin = defineRpc({
+  name: "sidebar.workspace.pin",
+  input: z.object({ id: z.string().min(1), pinned: z.boolean() }),
+  output: ok,
+});
+
 /** What deleting a fork's isolated copy would lose. */
 export const worktreeStatus = defineRpc({
   name: "worktree.status",

@@ -1,11 +1,11 @@
 import type { PluginSidebarViewProps, AgentRef, ProjectRef, WorkspaceRef } from "@getpaseo/plugin/client";
 import type { PluginAgentSnapshot } from "@getpaseo/plugin";
 import { useAgent, useAgents, useProject, useProjects, useRpc, useSettings, useWorkspace, useWorkspaces } from "@getpaseo/plugin/client";
-import { Icon, ProjectIcon as HostProjectIcon, useToast } from "@getpaseo/plugin/client/ui";
-import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { copyText, Icon, Modal, ProjectIcon as HostProjectIcon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { FORK_OF_KEY } from "../shared/cards";
-import { sidebarArchive, sidebarPrefs } from "../shared/contracts";
+import { sidebarArchive, sidebarPrefs, sidebarWorkspacePin, sidebarWorkspaceRename } from "../shared/contracts";
 import { iconTone, projectOrderKey, rankIn, readDefaultSidebarOrder, type DefaultSidebarOrder } from "../shared/sidebarOrder";
 import { pathUp, unmergedVisible } from "../shared/sidebarTree";
 
@@ -33,6 +33,26 @@ const forkOf = (a: PluginAgentSnapshot) => a.metadata[FORK_OF_KEY] as ForkOf;
 const parentOf = (a: PluginAgentSnapshot) => forkOf(a)?.parent ?? a.labels[COMPARE_SOURCE] ?? "";
 const kindOf = (a: PluginAgentSnapshot) => forkOf(a)?.kind ?? (a.labels[COMPARE_SOURCE] ? "compare" : "fork");
 
+type MenuTarget =
+  | {
+      kind: "workspace";
+      key: string;
+      id: string;
+      displayName: string;
+      defaultName: string;
+      customTitle: string | null;
+      pinned: boolean;
+      directory: string;
+      branch: string | null;
+    }
+  | {
+      kind: "agent";
+      key: string;
+      id: string;
+      displayName: string;
+      cwd: string;
+    };
+
 interface Tree {
   view: PluginSidebarViewProps;
   order: DefaultSidebarOrder;
@@ -48,6 +68,8 @@ interface Tree {
   expanded: ReadonlySet<string>;
   toggleTree: (key: string) => void;
   archive: (kind: "workspace" | "agent", id: string, name: string) => void;
+  menuOpenKey: string | null;
+  openMenu: (target: MenuTarget) => void;
 }
 const TreeContext = createContext<Tree | null>(null);
 const useTree = () => useContext(TreeContext)!;
@@ -91,7 +113,10 @@ export function ThreadsSidebar(view: PluginSidebarViewProps) {
     orderBy: "createdAt",
   });
   const archiveRpc = useRpc(sidebarArchive);
+  const renameRpc = useRpc(sidebarWorkspaceRename);
+  const pinRpc = useRpc(sidebarWorkspacePin);
   const toast = useToast();
+  const [menuTarget, setMenuTarget] = useState<MenuTarget | null>(null);
   const mergedRefs = useAgents({ where: (a) => !a.background && forkOf(a)?.merged === true });
   const activeId = view.active.agent?.id;
 
@@ -145,6 +170,14 @@ export function ThreadsSidebar(view: PluginSidebarViewProps) {
         (error: unknown) => toast.error(`Couldn't archive ${name}: ${error instanceof Error ? error.message : String(error)}`),
       );
     },
+    menuOpenKey: menuTarget?.key ?? null,
+    openMenu: setMenuTarget,
+  };
+  const copy = (label: string, text: string) => {
+    copyText(text).then(
+      () => toast.show(`Copied ${label}`),
+      () => toast.error(`Couldn't copy ${label}`),
+    );
   };
   return (
     <TreeContext.Provider value={value}>
@@ -155,6 +188,22 @@ export function ThreadsSidebar(view: PluginSidebarViewProps) {
             <Project key={ref.key} reference={ref} />
           ))}
         </ScrollView>
+        <RowMenuModal
+          target={menuTarget}
+          onClose={() => setMenuTarget(null)}
+          onRename={async (id, title) => {
+            await renameRpc({ id, title });
+            toast.show(title ? `Renamed to ${title}` : "Reset workspace name");
+          }}
+          onTogglePin={(id, pinned, name) => {
+            pinRpc({ id, pinned }).then(
+              () => toast.show(pinned ? `Pinned ${name}` : `Unpinned ${name}`),
+              (error: unknown) => toast.error(`Couldn't update ${name}: ${error instanceof Error ? error.message : String(error)}`),
+            );
+          }}
+          onCopy={copy}
+          onArchive={value.archive}
+        />
       </View>
     </TreeContext.Provider>
   );
@@ -202,15 +251,17 @@ function Project({ reference }: { reference: ProjectRef }) {
     ? (projectOrderKey(order, { hostId: reference.hostId, id: reference.id, rootPath: project.rootPath }) ?? `host:${reference.hostId}:${project.rootPath}`)
     : "";
   const manual = order.workspaces[orderKey] ?? [];
-  // The default sidebar's Sort setting: Manual (dragged order, then name), Created or Last prompt (newest first).
+  // Pinned workspaces first, then the default sidebar's Sort setting: Manual (dragged order, then name), Created or Last prompt.
   const workspaces = useWorkspaces({
     where: (w) => w.project?.key === reference.key && !w.background,
     orderBy: (a, b) =>
+      (a.pinnedAt ? 0 : 1) - (b.pinnedAt ? 0 : 1) ||
       (order.sort === "manual"
         ? byRank(rankIn(manual, `${a.hostId}:${a.id}`), rankIn(manual, `${b.hostId}:${b.id}`)) || byName(a.name, b.name)
         : order.sort === "lastPrompt"
           ? time(b.lastPromptAt ?? b.createdAt) - time(a.lastPromptAt ?? a.createdAt)
-          : time(b.createdAt) - time(a.createdAt)) || a.id.localeCompare(b.id),
+          : time(b.createdAt) - time(a.createdAt)) ||
+      a.id.localeCompare(b.id),
   });
   const c = view.theme.colors;
   if (!project || workspaces.length === 0) return null; // the default sidebar hides projects with no workspaces
@@ -246,7 +297,7 @@ function Project({ reference }: { reference: ProjectRef }) {
 }
 
 function Workspace({ reference }: { reference: WorkspaceRef }) {
-  const { view, nested, kids, activePath, expanded, toggleTree, archive } = useTree();
+  const { view, nested, kids, activePath, expanded, toggleTree, archive, menuOpenKey, openMenu } = useTree();
   const [hovered, setHovered] = useState(false);
   const workspace = useWorkspace(reference);
   const agents = useAgents({ where: (a) => a.workspace.key === reference.key && !a.background, orderBy: "createdAt" });
@@ -271,10 +322,11 @@ function Workspace({ reference }: { reference: WorkspaceRef }) {
   const active = here && !(activeAgent && nested.has(activeAgent.id));
   // Opening a workspace you're already in keeps its current tab, so go to the parent session instead.
   const press = () => (here && roots[0] ? view.navigation.openAgent(roots[0]) : view.navigation.openWorkspace(reference));
+  const menuOpen = menuOpenKey === reference.key;
   return (
     <View>
       <View
-        style={[rowStyle, { backgroundColor: active || hovered ? c.border : undefined }]}
+        style={[rowStyle, { backgroundColor: active || hovered || menuOpen ? c.border : undefined }]}
         onPointerEnter={() => setHovered(true)}
         onPointerLeave={() => setHovered(false)}
       >
@@ -288,14 +340,28 @@ function Workspace({ reference }: { reference: WorkspaceRef }) {
           <Text numberOfLines={1} style={titleStyle(c.foreground)}>
             {title}
           </Text>
+          {workspace.pinnedAt ? <Icon name="Pin" size={11} color={c.foregroundMuted} /> : null}
         </Pressable>
         <TreeToggle count={children.length} open={open} name={title} onPress={() => toggleTree(reference.key)} />
         <Trailing
-          hovered={hovered}
+          showActions={hovered || menuOpen}
           age={age(workspace.lastPromptAt ?? workspace.createdAt)}
           name={title}
           onPress={press}
           onArchive={() => archive("workspace", reference.id, title)}
+          onMenu={() =>
+            openMenu({
+              kind: "workspace",
+              key: reference.key,
+              id: reference.id,
+              displayName: title,
+              defaultName: workspace.name,
+              customTitle: workspace.title,
+              pinned: workspace.pinnedAt != null,
+              directory: workspace.directory,
+              branch: workspace.branch,
+            })
+          }
         />
       </View>
       {open ? <Branches refs={children} depth={1} /> : null}
@@ -334,7 +400,7 @@ function Line({ x, last, color, children }: { x: number; last: boolean; color: s
 }
 
 function ForkNode({ reference, depth }: { reference: AgentRef; depth: number }) {
-  const { view, kids, activePath, expanded, toggleTree, archive } = useTree();
+  const { view, kids, activePath, expanded, toggleTree, archive, menuOpenKey, openMenu } = useTree();
   const [hovered, setHovered] = useState(false);
   const agent = useAgent(reference);
   if (!agent) return null;
@@ -354,10 +420,11 @@ function ForkNode({ reference, depth }: { reference: AgentRef; depth: number }) 
   const kind = KIND_LABEL[kindOf(agent)] ?? "fork";
   const title = (agent.title ?? agent.provider).replace(/^((Fork|Branch|Retry|Handoff)( at turn \d+)?: )+/, "");
   const press = () => view.navigation.openAgent(reference);
+  const menuOpen = menuOpenKey === reference.key;
   return (
     <View>
       <View
-        style={[rowStyle, { paddingLeft: 12 + depth * INDENT, backgroundColor: active || hovered ? c.border : undefined }]}
+        style={[rowStyle, { paddingLeft: 12 + depth * INDENT, backgroundColor: active || hovered || menuOpen ? c.border : undefined }]}
         onPointerEnter={() => setHovered(true)}
         onPointerLeave={() => setHovered(false)}
       >
@@ -374,7 +441,14 @@ function ForkNode({ reference, depth }: { reference: AgentRef; depth: number }) 
           <Text style={metaStyle(c.foregroundMuted)}>{merged ? `${kind} · merged` : kind}</Text>
         </Pressable>
         <TreeToggle count={children.length} open={open} name={title} onPress={() => toggleTree(reference.key)} />
-        <Trailing hovered={hovered} age={age(agent.lastActivityAt)} name={title} onPress={press} onArchive={() => archive("agent", reference.id, title)} />
+        <Trailing
+          showActions={hovered || menuOpen}
+          age={age(agent.lastActivityAt)}
+          name={title}
+          onPress={press}
+          onArchive={() => archive("agent", reference.id, title)}
+          onMenu={() => openMenu({ kind: "agent", key: reference.key, id: reference.id, displayName: title, cwd: agent.cwd })}
+        />
       </View>
       {open ? <Branches refs={children} depth={depth + 1} /> : null}
     </View>
@@ -408,38 +482,240 @@ function TreeToggle({ count, open, name, onPress }: { count: number; open: boole
   );
 }
 
-/** The row's end, like the default sidebar: the age, swapped for an archive button while the row is hovered. */
+/** The row's end, like the default sidebar: the age at rest, swapped for archive and more buttons on hover or while its menu is open. */
 function Trailing({
-  hovered,
+  showActions,
   age: text,
   name,
   onPress,
   onArchive,
+  onMenu,
 }: {
-  hovered: boolean;
+  showActions: boolean;
   age: string;
   name: string;
   onPress: () => void;
   onArchive: () => void;
+  onMenu: () => void;
 }) {
   const c = useTree().view.theme.colors;
   return (
-    <View style={{ minWidth: 28, height: ROW, alignItems: "flex-end", justifyContent: "center" }}>
-      {hovered ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Archive ${name}`}
-          onPress={onArchive}
-          style={({ pressed }) => ({ width: 28, height: ROW, alignItems: "flex-end", justifyContent: "center", opacity: pressed ? 0.6 : 1 })}
-        >
-          <Icon name="Archive" size={14} color={c.foregroundMuted} />
-        </Pressable>
+    <View style={{ width: 48, height: ROW, flexDirection: "row", alignItems: "center", justifyContent: "flex-end" }}>
+      {showActions ? (
+        <>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Archive ${name}`}
+            onPress={onArchive}
+            style={({ pressed }) => ({ width: 24, height: ROW, alignItems: "center", justifyContent: "center", opacity: pressed ? 0.6 : 1 })}
+          >
+            <Icon name="Archive" size={14} color={c.foregroundMuted} />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`More actions for ${name}`}
+            onPress={onMenu}
+            style={({ pressed }) => ({ width: 24, height: ROW, alignItems: "center", justifyContent: "center", opacity: pressed ? 0.6 : 1 })}
+          >
+            <Icon name="MoreVertical" size={14} color={c.foregroundMuted} />
+          </Pressable>
+        </>
       ) : (
         <Pressable onPress={onPress} style={{ height: ROW, justifyContent: "center" }}>
-          <Text style={metaStyle(c.foregroundMuted)}>{text}</Text>
+          <Text numberOfLines={1} style={metaStyle(c.foregroundMuted)}>
+            {text}
+          </Text>
         </Pressable>
       )}
     </View>
+  );
+}
+
+/** Actions modal for a workspace or fork row's 3-dots menu, including workspace rename and pin/unpin. */
+function RowMenuModal({
+  target,
+  onClose,
+  onRename,
+  onTogglePin,
+  onCopy,
+  onArchive,
+}: {
+  target: MenuTarget | null;
+  onClose: () => void;
+  onRename: (id: string, title: string | null) => Promise<void>;
+  onTogglePin: (id: string, pinned: boolean, name: string) => void;
+  onCopy: (label: string, text: string) => void;
+  onArchive: (kind: "workspace" | "agent", id: string, name: string) => void;
+}) {
+  const c = useTree().view.theme.colors;
+  const [renaming, setRenaming] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRenaming(false);
+    setDraft(target?.kind === "workspace" ? (target.customTitle ?? "") : "");
+    setSaving(false);
+    setError(null);
+  }, [target]);
+
+  if (!target) return null;
+
+  const submitRename = async () => {
+    if (target.kind !== "workspace" || saving) return;
+    setSaving(true);
+    setError(null);
+    const trimmed = draft.trim();
+    try {
+      await onRename(target.id, trimmed || null);
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setSaving(false);
+    }
+  };
+
+  const actionRow = (label: string, icon: "Pencil" | "Pin" | "PinOff" | "Copy" | "Archive", onPress: () => void, danger = false) => (
+    <Pressable
+      key={label}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
+      style={({ pressed }) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 10,
+        minHeight: 40,
+        paddingHorizontal: 12,
+        borderRadius: 8,
+        backgroundColor: pressed ? c.border : undefined,
+      })}
+    >
+      <Icon name={icon} size={15} color={danger ? c.statusDanger : c.foregroundMuted} />
+      <Text style={{ color: danger ? c.statusDanger : c.foreground, fontSize: 14 }}>{label}</Text>
+    </Pressable>
+  );
+
+  return (
+    <Modal title={renaming ? "Rename workspace" : target.displayName} open onOpenChange={(open) => (!open ? onClose() : undefined)}>
+      <Modal.Content contentContainerStyle={{ padding: 16, gap: 6 }}>
+        {renaming && target.kind === "workspace" ? (
+          <View style={{ gap: 12 }}>
+            <TextInput
+              autoFocus
+              value={draft}
+              onChangeText={setDraft}
+              placeholder={target.defaultName}
+              placeholderTextColor={c.foregroundMuted}
+              returnKeyType="done"
+              onSubmitEditing={() => void submitRename()}
+              style={{
+                borderWidth: 1,
+                borderColor: c.border,
+                borderRadius: 8,
+                paddingHorizontal: 12,
+                paddingVertical: 8,
+                color: c.foreground,
+                fontSize: 14,
+              }}
+            />
+            {error ? <Text style={{ color: c.statusDanger, fontSize: 12 }}>{error}</Text> : null}
+            <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+              {target.customTitle ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={saving}
+                  onPress={() => {
+                    if (saving) return;
+                    setSaving(true);
+                    setError(null);
+                    setDraft("");
+                    void onRename(target.id, null).then(onClose, (e: unknown) => {
+                      setError(e instanceof Error ? e.message : String(e));
+                      setSaving(false);
+                    });
+                  }}
+                  style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, opacity: saving || pressed ? 0.6 : 1 })}
+                >
+                  <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>Reset</Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setRenaming(false)}
+                style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, opacity: pressed ? 0.6 : 1 })}
+              >
+                <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                disabled={saving}
+                onPress={() => void submitRename()}
+                style={({ pressed }) => ({
+                  paddingHorizontal: 14,
+                  paddingVertical: 8,
+                  borderRadius: 8,
+                  backgroundColor: c.accent,
+                  opacity: saving || pressed ? 0.7 : 1,
+                })}
+              >
+                <Text style={{ color: c.accentForeground, fontSize: 13, fontWeight: "500" }}>{saving ? "Saving…" : "Save"}</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : target.kind === "workspace" ? (
+          <View style={{ gap: 2 }}>
+            {actionRow("Rename", "Pencil", () => setRenaming(true))}
+            {actionRow(target.pinned ? "Unpin" : "Pin", target.pinned ? "PinOff" : "Pin", () => {
+              onTogglePin(target.id, !target.pinned, target.displayName);
+              onClose();
+            })}
+            {actionRow("Copy path", "Copy", () => {
+              onCopy("path", target.directory);
+              onClose();
+            })}
+            {target.branch
+              ? actionRow("Copy branch", "Copy", () => {
+                  onCopy("branch", target.branch!);
+                  onClose();
+                })
+              : null}
+            <View style={{ height: 1, backgroundColor: c.border, marginVertical: 4 }} />
+            {actionRow(
+              "Archive",
+              "Archive",
+              () => {
+                onArchive("workspace", target.id, target.displayName);
+                onClose();
+              },
+              true,
+            )}
+          </View>
+        ) : (
+          <View style={{ gap: 2 }}>
+            {actionRow("Copy working directory", "Copy", () => {
+              onCopy("path", target.cwd);
+              onClose();
+            })}
+            {actionRow("Copy agent ID", "Copy", () => {
+              onCopy("agent ID", target.id);
+              onClose();
+            })}
+            <View style={{ height: 1, backgroundColor: c.border, marginVertical: 4 }} />
+            {actionRow(
+              "Archive",
+              "Archive",
+              () => {
+                onArchive("agent", target.id, target.displayName);
+                onClose();
+              },
+              true,
+            )}
+          </View>
+        )}
+      </Modal.Content>
+    </Modal>
   );
 }
 

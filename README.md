@@ -98,7 +98,7 @@ Threads adds an optional sidebar view that nests each fork under the agent it ca
 
 - **Threads | Unmerged / All**, pinned at the top while the list scrolls, picks which forks are listed. **Unmerged** (the default) hides forks you merged back, unless an unmerged fork sits under one.
 - Fork trees start closed. A row with forks under it shows a chevron button just inside the row's age; tap it to open or close them. What you open is remembered on this device, and the path to the agent you're in opens by itself.
-- Hovering a row swaps its age for an archive button, like the default view.
+- Hovering a row hides its age and shows **Archive** and **⋮** (more actions), like the default view. Workspaces support rename, pin/unpin (pinned rows stay at the top), copy path, copy branch, and archive; fork rows support copy working directory, copy agent ID, and archive.
 - Project rows use Paseo's own project icon on Paseo 0.22+ (uploaded, automatic, and generated icons stay synced with the default view); older hosts fall back to the matching generated initial tile.
 - Tap a workspace row to open it; tap it again while you're in one of its forks to go back to the parent session.
 - Lanes started by the Compare plugin are nested under the agent they came from too.

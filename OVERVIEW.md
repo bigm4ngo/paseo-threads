@@ -24,7 +24,7 @@ Launching in the same workspace while the source agent is still running is block
 
 ## Sidebar view
 
-An optional sidebar view, **Threads: forks nested**, shows the session list with each fork nested under the agent it came from. A pinned **Threads** bar at the top lets you switch between **Unmerged** and **All** forks, fork trees start closed behind a chevron button beside the age/archive control, project tiles reuse Paseo's own project icons on Paseo 0.22+ (with a matching generated fallback on older hosts), and projects and workspaces keep the default view's order. Pick it in Settings → Sidebar → Sidebar view.
+An optional sidebar view, **Threads: forks nested**, shows the session list with each fork nested under the agent it came from. A pinned **Threads** bar at the top lets you switch between **Unmerged** and **All** forks, fork trees start closed behind a chevron button beside the age, hovering a row replaces the age with Archive and a **⋮** menu (workspace rename, pin/unpin, copy path/branch/ID, and archive), project tiles reuse Paseo's own project icons on Paseo 0.22+ (with a matching generated fallback on older hosts), and projects and workspaces keep the default view's order. Pick it in Settings → Sidebar → Sidebar view.
 
 ## Settings
 
