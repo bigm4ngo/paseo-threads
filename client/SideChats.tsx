@@ -21,6 +21,7 @@ import {
   type SideChat,
   type SideMode,
 } from "../shared/contracts";
+import { splitCards } from "../shared/cards";
 import { contextMarker, groupChats } from "../shared/context";
 import { MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, isImageType } from "../shared/files";
 import {
@@ -615,6 +616,7 @@ function ChatView({
   const markersAt = (index: number) => (chat.contextLog ?? []).filter((copy) => copy.atMessage === index);
   const lastUserIndex = chat.messages.map((m) => m.role).lastIndexOf("user");
 
+  const handleOpenAgent = useCallback((agentId: string) => navigation?.openAgent({ agentId }), [navigation]);
   const handleCopyText = useCallback(
     (text: string) => {
       void copyText(text).then(
@@ -711,6 +713,8 @@ function ChatView({
               chatId={chat.id}
               attachments={message.attachments}
               onCopyText={handleCopyText}
+              replyAgentId={message.role === "assistant" ? (message.agentId ?? chat.tempAgentId ?? undefined) : undefined}
+              onOpenAgent={handleOpenAgent}
               canEdit={message.role === "user" && !busy}
               editing={editingIndex === index}
               replacesLater={index !== lastUserIndex}
@@ -750,7 +754,7 @@ function ChatView({
                 editBusy={false}
               />
             ))}
-            <LiveReply tempAgentId={chat.tempAgentId} />
+            <LiveReply tempAgentId={chat.tempAgentId} onOpenAgent={handleOpenAgent} />
           </>
         ) : null}
       </ScrollView>
@@ -897,6 +901,9 @@ const Message = memo(function MessageImpl(props: {
   text: string;
   error?: string;
   onCopyText?: (text: string) => void;
+  /** The hidden agent that wrote this reply; its own tab can draw interactive cards. */
+  replyAgentId?: string;
+  onOpenAgent?: (agentId: string) => void;
   chatId?: string;
   attachments?: AttachmentRef[];
   canEdit: boolean;
@@ -966,7 +973,7 @@ const Message = memo(function MessageImpl(props: {
             </Text>
           ) : null
         ) : props.text ? (
-          <Markdown>{props.text}</Markdown>
+          <ReplyBody text={props.text} agentId={props.replyAgentId} onOpenAgent={props.onOpenAgent} />
         ) : null}
         {props.error ? <Notice tone={props.error === "Stopped" ? "info" : "danger"} text={props.error} /> : null}
       </View>
@@ -1038,11 +1045,36 @@ function SentAttachment({ chatId, attachment }: { chatId: string; attachment: At
 }
 
 /**
+ * A reply as Markdown, with any interactive-card blocks replaced by a placeholder. Only Paseo's main
+ * chat view can draw those cards, so Open shows the hidden agent that wrote the reply in its own tab.
+ */
+function ReplyBody({ text, agentId, onOpenAgent }: { text: string; agentId?: string; onOpenAgent?: (agentId: string) => void }) {
+  const s = useStyles();
+  const parts = splitCards(text);
+  if (!parts.some((part) => part.kind === "card")) return <Markdown>{text}</Markdown>;
+  return (
+    <View style={{ gap: 6 }}>
+      {parts.map((part, i) =>
+        part.kind === "text" ? (
+          <Markdown key={i}>{part.text}</Markdown>
+        ) : (
+          <View key={i} style={[s.card, { flexDirection: "row", alignItems: "center", gap: 8 }]} accessibilityRole="summary">
+            <Icon name="LayoutDashboard" size={16} color={s.c.foregroundMuted} />
+            <Text style={[s.muted, { flex: 1 }]}>Interactive card. The side-chat panel can't draw it; open the reply to see it.</Text>
+            {agentId && onOpenAgent ? <Button label="Open" icon="ExternalLink" onPress={() => onOpenAgent(agentId)} /> : null}
+          </View>
+        ),
+      )}
+    </View>
+  );
+}
+
+/**
  * Follows the hidden agent's running turn directly via pushed `agent_stream` deltas batched to
  * requestAnimationFrame (~16 ms, zero refetch loops or polling intervals). Fetches once on mount
  * to hydrate mid-turn openings or on reconnect.
  */
-function LiveReply({ tempAgentId }: { tempAgentId: string | null }) {
+function LiveReply({ tempAgentId, onOpenAgent }: { tempAgentId: string | null; onOpenAgent?: (agentId: string) => void }) {
   const s = useStyles();
   const paseo = usePaseo();
   const [live, setLive] = useState<LiveView>({ text: "", tools: [], thinking: true, done: false, permissions: [] });
@@ -1109,7 +1141,13 @@ function LiveReply({ tempAgentId }: { tempAgentId: string | null }) {
 
   return (
     <View style={{ gap: 6 }} accessibilityLiveRegion="polite">
-      {live.text ? <StreamedText text={live.text} phase={live.done ? "complete" : "streaming"} selectable /> : null}
+      {live.text ? (
+        splitCards(live.text).some((part) => part.kind === "card") ? (
+          <ReplyBody text={live.text} agentId={tempAgentId ?? undefined} onOpenAgent={onOpenAgent} />
+        ) : (
+          <StreamedText text={live.text} phase={live.done ? "complete" : "streaming"} selectable />
+        )
+      ) : null}
       <View style={s.row}>
         <Icon name="LoaderCircle" size={13} color={s.c.accent} />
         <Text style={s.muted}>

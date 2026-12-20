@@ -92,6 +92,18 @@ Pick the turns to carry (**All**, **Last 5**, **Custom**), the target model and 
 | Same workspace | A sequential baton pass | Shares the directory, including uncommitted edits. Blocked while the source agent is running unless you choose **Run both anyway**. |
 | New isolated git worktree | Parallel work or experiments | Paseo creates a worktree on a new `threads/<kind>-<id>` branch from committed HEAD. Your checkout is untouched. Needs the agent's folder to be inside a git repository. If it isn't (for example a folder holding several projects), tick **Use another git repository for the worktree**, read the warning, and pick one of the repositories found inside the folder or type an absolute path. The fork then opens as a tab in the current workspace and works in a worktree created inside the agent's folder under `.threads-worktrees/`; Paseo can't confine an agent to a subfolder, so it is told to stay inside it. |
 
+## Sidebar view
+
+Threads adds an optional sidebar view that nests each fork under the agent it came from, like a tree: project → workspace → forks → forks of forks. Turn it on in **Settings → Sidebar → Sidebar view → Threads: forks nested**; switch back to **Default view** any time.
+
+- **Threads | Unmerged / All**, pinned at the top while the list scrolls, picks which forks are listed. **Unmerged** (the default) hides forks you merged back, unless an unmerged fork sits under one.
+- Fork trees start closed. A row with forks under it shows a chevron button just inside the row's age; tap it to open or close them. What you open is remembered on this device, and the path to the agent you're in opens by itself.
+- Hovering a row swaps its age for an archive button, like the default view.
+- Project rows use Paseo's own project icon on Paseo 0.22+ (uploaded, automatic, and generated icons stay synced with the default view); older hosts fall back to the matching generated initial tile.
+- Tap a workspace row to open it; tap it again while you're in one of its forks to go back to the parent session.
+- Lanes started by the Compare plugin are nested under the agent they came from too.
+- Rows are sized like the default view, and projects and workspaces follow the default view's order and its Sort setting (Manual, Created or Last prompt). Reorder by dragging in the default view, since this view has no drag-to-reorder. The default view's per-workspace menus aren't available here.
+
 ## Settings
 
 **Settings → Plugins → Threads** (host-scoped):
@@ -104,6 +116,7 @@ Pick the turns to carry (**All**, **Last 5**, **Custom**), the target model and 
 | Attach side-chat agents to their parent | on |
 | AI Distill model / thinking | same as the source agent |
 | Hide Paseo's built-in Fork button (desktop and web) | off |
+| Allow interactive cards in side chats | off |
 
 ## How it maps onto Paseo
 

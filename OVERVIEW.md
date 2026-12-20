@@ -22,6 +22,10 @@ Moves a task to another model or provider. Choose which turns to carry (all, the
 
 Launching in the same workspace while the source agent is still running is blocked unless you choose to run both. A new worktree starts from committed HEAD, so uncommitted edits stay in your checkout; it needs the agent's folder to be inside a git repository. When it is not, you can opt in, after a warning, to a worktree of a repository you pick inside that folder or by path; the fork opens as a tab and works in that worktree, created inside the folder under .threads-worktrees/.
 
+## Sidebar view
+
+An optional sidebar view, **Threads: forks nested**, shows the session list with each fork nested under the agent it came from. A pinned **Threads** bar at the top lets you switch between **Unmerged** and **All** forks, fork trees start closed behind a chevron button beside the age/archive control, project tiles reuse Paseo's own project icons on Paseo 0.22+ (with a matching generated fallback on older hosts), and projects and workspaces keep the default view's order. Pick it in Settings → Sidebar → Sidebar view.
+
 ## Settings
 
 Under **Settings → Plugins → Threads**:
@@ -29,6 +33,7 @@ Under **Settings → Plugins → Threads**:
 - **Default model**: the model and thinking level new side chats start on; by default the main chat's. Each chat can still switch from its composer.
 - **Context from the main session**: how many recent parent messages a new side chat receives.
 - **Archive idle side-chat agents**: archives hidden side-chat agents after a period of inactivity. Transcripts stay, and the agent restarts on the next message.
+- **Allow interactive cards in side chats**: off by default. Some plugins teach agents to answer with interactive cards that only Paseo's main chat view can draw. When off, side-chat agents follow only Threads' instructions and answer in plain text. When on, they keep those instructions, and a card appears in the side chat as a placeholder with an Open button that shows the reply in its own tab.
 - **Attach side-chat agents to their parent**: archiving the parent then archives its side-chat agents.
 - **Hide Paseo's built-in Fork button**: off by default. On desktop and web, hides Paseo's own "Fork chat from here" button so forks go through Threads and appear in the fork tree. It relies on an internal Paseo detail, so a future Paseo release may show the button again. It has no effect on iOS or Android.
 - **AI Distill model and thinking**: the model for the short-lived helper agent that condenses merge-back findings and handoff packets. It does not affect side chats; by default the source agent's model.

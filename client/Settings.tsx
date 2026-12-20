@@ -45,6 +45,12 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
             </StylesProvider>
           </SettingsRow>
           <SettingsSwitch
+            label="Allow interactive cards in side chats"
+            hint="Some plugins teach agents to answer with interactive cards that only the main chat view can draw. Off: side-chat agents follow only Threads' instructions and answer in plain text. On: they keep other plugins' instructions, and a card shows in the side chat as a placeholder with Open, which shows the reply in its own tab. Applies to side agents started after the change."
+            value={values.sideInteractiveCards}
+            onValueChange={(sideInteractiveCards) => save({ sideInteractiveCards })}
+          />
+          <SettingsSwitch
             label="Attach side-chat agents to their parent"
             hint="Archiving the parent agent then archives its side-chat agents too."
             value={values.attachToParent}

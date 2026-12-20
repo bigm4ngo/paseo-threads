@@ -1,6 +1,7 @@
 import type { PaseoWorkspace } from "@getpaseo/client";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { SideMode } from "../shared/contracts.ts";
+import { OWN_PROMPT_KEY } from "../shared/cards.ts";
 import { perf } from "../shared/perf.ts";
 
 export type DefaultPaseoApi = PluginHandlerContext["paseo"];
@@ -31,6 +32,7 @@ export interface PoolPaseoLike<Handle extends PoolAgentHandleLike = DefaultAgent
           background?: boolean;
           parent?: Handle;
           labels?: Record<string, string>;
+          metadata?: Record<string, string>;
         }): Promise<Handle>;
       };
     };
@@ -137,6 +139,7 @@ export class SideAgentPool<Handle extends PoolAgentHandleLike = DefaultAgentHand
         background: true,
         parent: spec.parentAgentId ? paseo.agents.ref(spec.parentAgentId) : undefined,
         labels: { [this.labelKey]: POOL_ROLE },
+        metadata: { [OWN_PROMPT_KEY]: spec.systemPrompt },
       })
       .then((handle) => {
         const entry: WarmEntry<Handle> = { key, agentId: handle.id, handle, createdAt: Date.now() };

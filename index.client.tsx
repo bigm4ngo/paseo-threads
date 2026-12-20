@@ -6,6 +6,7 @@ import { FORK_PROMPT } from "./client/ForkTree";
 import { requestIntent, type ThreadsTab } from "./client/intent";
 import { threadsMark } from "./client/logo";
 import { ThreadsPanel } from "./client/Panel";
+import { ThreadsSidebar } from "./client/SidebarView";
 import { SettingsScreen } from "./client/Settings";
 import { setNativeForkHidden } from "./client/web";
 
@@ -24,6 +25,12 @@ export default function contribute(client: PluginClientContext) {
 
   removers.push(
     client.addAgentPanel({ id: PANEL, title: "Threads", icon: { svg: threadsMark }, locations: ["explorer"], Component: ThreadsPanel }),
+    client.addSidebarView({
+      id: "threads",
+      title: "Threads: forks nested",
+      description: "The session list with each fork nested under the agent it came from.",
+      Component: ThreadsSidebar,
+    }),
     client.addSettingsScreen({ id: "settings", title: "Threads", icon: { svg: threadsMark }, Component: SettingsScreen }),
   );
 

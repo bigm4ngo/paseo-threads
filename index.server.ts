@@ -28,11 +28,13 @@ import {
   threadsSettings,
   turnsList,
   worktreeDelete,
+  sidebarArchive,
   worktreeStatus,
   worktreeWarm,
 } from "./shared/contracts.ts";
 import { perf } from "./shared/perf.ts";
 import {
+  bindLineageSync,
   caches,
   emitTurnsUpdated,
   errorText,
@@ -42,11 +44,13 @@ import {
   nearbyRepos,
   onEvent,
   setSettings,
+  settings as currentSettings,
   sidePool,
   store,
   worktreePool,
   type PaseoApi,
 } from "./server/core.ts";
+import { OWN_PROMPT_KEY } from "./shared/cards.ts";
 import {
   createBranch,
   deleteWorktree,
@@ -103,6 +107,7 @@ export default function contribute(server: PluginServerContext) {
   const bind = (paseo: PaseoApi) => {
     boundPaseo = paseo;
     caches.bind(paseo);
+    bindLineageSync(paseo);
     if (timer) return;
     timer = setInterval(() => void reapIdle(paseo).catch((e) => console.error("[paseo-threads] idle reap:", errorText(e))), 60_000);
     void reapOrphans(paseo).catch((e) => console.error("[paseo-threads] orphan reap:", errorText(e)));
@@ -188,6 +193,11 @@ export default function contribute(server: PluginServerContext) {
     return { ok: true as const };
   });
   server.handle(worktreeStatus, ({ edgeId }) => readWorktreeStatus(edgeId));
+  server.handle(sidebarArchive, async ({ kind, id }, { paseo }) => {
+    if (kind === "workspace") await paseo.workspaces.archive(id);
+    else await paseo.agents.ref(id).archive();
+    return { ok: true as const };
+  });
   server.handle(worktreeDelete, async ({ edgeId, force }, { paseo }) => {
     await deleteWorktree(paseo, edgeId, force);
     return { ok: true as const };
@@ -237,6 +247,17 @@ export default function contribute(server: PluginServerContext) {
     );
   });
 
+  // Hidden side-chat and distill agents run with Threads' own system prompt only, unless the user allows
+  // instructions other plugins add (such as interactive cards the side-chat panel cannot draw).
+  // Paseo runs plugins' create hooks in plugin-ID order, so plugins sorted after this one still apply.
+  const removeCreateBefore = server.addHook("agent.create.before", async ({ request }) => {
+    const own = request.metadata?.[OWN_PROMPT_KEY];
+    if (typeof own !== "string") return;
+    // Side-chat agents carry their prompt; the distill helper carries "" and never takes extra instructions.
+    if (own && currentSettings().sideInteractiveCards) return;
+    return { ...request, config: { ...request.config, systemPrompt: own || undefined } };
+  });
+
   const removeTurnAfter = server.addHook("agent.turn.after", async (event, context) => {
     bind(context.paseo);
     if (event.agent.background) {
@@ -264,6 +285,7 @@ export default function contribute(server: PluginServerContext) {
 
   return async () => {
     stopSettings();
+    removeCreateBefore();
     removeTurnAfter();
     removeAgentArchive();
     removeAgentClose();

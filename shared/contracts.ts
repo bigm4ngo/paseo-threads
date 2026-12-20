@@ -24,6 +24,8 @@ const sideMessageSchema = z.object({
   text: z.string(),
   at: z.number(),
   error: z.string().optional(),
+  /** The hidden agent that wrote an assistant reply, so its own timeline can be opened. */
+  agentId: z.string().optional(),
   attachments: z.array(attachmentRefSchema).optional(),
 });
 
@@ -249,6 +251,13 @@ export const lineageLink = defineRpc({
 
 export const lineageUnlink = defineRpc({ name: "lineage.unlink", input: z.object({ edgeId: z.string() }), output: ok });
 
+/** Archives a workspace or an agent from the Threads sidebar view, like the default sidebar's archive button. */
+export const sidebarArchive = defineRpc({
+  name: "sidebar.archive",
+  input: z.object({ kind: z.enum(["workspace", "agent"]), id: z.string().min(1) }),
+  output: ok,
+});
+
 /** What deleting a fork's isolated copy would lose. */
 export const worktreeStatus = defineRpc({
   name: "worktree.status",
@@ -448,6 +457,8 @@ export const threadsSettings = defineSettings({
     distillThinkingOptionId: z.string().default(""),
     /** Hide Paseo's own "Fork chat from here" button on desktop and web, so only Threads forks remain. */
     hideNativeFork: z.boolean().default(false),
+    /** Let side-chat agents keep instructions other plugins add (e.g. interactive cards). Off: Threads' own only. */
+    sideInteractiveCards: z.boolean().default(false),
   }),
 });
 
@@ -458,3 +469,16 @@ export const threadsDisplay = defineSubscription({
   event: z.object({ hideNativeFork: z.boolean() }),
 });
 export type ThreadsSettings = z.infer<typeof threadsSettings.schema>;
+
+/** Threads sidebar view state, kept on this device: collapsed projects, opened fork trees (closed by default), the merged filter. */
+export const sidebarPrefs = defineSettings({
+  id: "sidebar",
+  scope: "device",
+  version: 1,
+  schema: z.object({
+    collapsed: z.array(z.string()).default([]),
+    expanded: z.array(z.string()).default([]),
+    /** Show merged forks too; by default only unmerged ones are listed. */
+    showMerged: z.boolean().default(false),
+  }),
+});

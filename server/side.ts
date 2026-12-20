@@ -7,6 +7,7 @@ import { contextWindow, type ContextReason } from "../shared/context.ts";
 import { planFiles, withAttachmentNote, type IncomingFile } from "../shared/files.ts";
 import { formatMessages } from "../shared/turns.ts";
 import { defaultStateDir } from "./store.ts";
+import { OWN_PROMPT_KEY } from "../shared/cards.ts";
 import { poolKey, POOL_ROLE, type WarmSpec } from "./pool.ts";
 import {
   LABEL,
@@ -283,6 +284,7 @@ async function startAndSend(
         background: true,
         parent: parentHandle,
         labels: { [LABEL]: "side" },
+        metadata: { [OWN_PROMPT_KEY]: createConfig.systemPrompt },
         prompt: text,
         images,
         attachments: allAttachments,
@@ -307,6 +309,7 @@ async function startAndSend(
     background: true,
     parent: parentHandle,
     labels: { [LABEL]: "side" },
+    metadata: { [OWN_PROMPT_KEY]: createConfig.systemPrompt },
   });
   const snap = agent.current();
   if (snap) caches.putAgent(snap);
@@ -541,7 +544,7 @@ export async function recordTurn(
     if (!c.pending.length) return;
     const at = Date.now();
     settlePending(c, at);
-    c.messages.push({ role: "assistant", text, at, ...(error ? { error } : {}) });
+    c.messages.push({ role: "assistant", text, at, agentId: tempAgentId, ...(error ? { error } : {}) });
     c.lastActivityAt = at;
     updated = c;
   });

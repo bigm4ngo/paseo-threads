@@ -10,7 +10,9 @@ import {
   type ThreadsEvent,
   type ThreadsSettings,
 } from "../shared/contracts.ts";
+import { FORK_OF_KEY } from "../shared/cards.ts";
 import { perf } from "../shared/perf.ts";
+import { sameForkOf, type ForkOfMeta } from "../shared/sidebarTree.ts";
 import type { Turn, WorkspaceMode } from "../shared/turns.ts";
 import { ServerCaches } from "./cache.ts";
 import { fastBaseCommit, fastGitInfo, fastNearbyRepos, readHeadFast, run } from "./git.ts";
@@ -80,6 +82,47 @@ export function emitTurnsUpdated(agentId: string, turnCount: number): void {
 export function emitLineageChanged(...agentIds: Array<string | null | undefined>): void {
   const ids = agentIds.filter((id): id is string => Boolean(id));
   emitEvent({ type: "lineage.changed", agentIds: ids });
+  for (const id of ids) syncForkOf(id);
+}
+
+// The fork tree also lives on each child agent's metadata, so the sidebar view can nest forks from
+// Paseo's own agent list without asking the plugin. `paseo` is bound by the first handler.
+// Writing metadata bumps the agent's updatedAt (and its displayed age), so skip writes that change nothing.
+let lineagePaseo: PaseoApi | null = null;
+const forkOfWritten = new Map<string, ForkOfMeta>();
+const forkOfInFlight = new Map<string, Promise<void>>();
+function syncForkOf(agentId: string): void {
+  const paseo = lineagePaseo;
+  if (!paseo) return;
+  const prev = forkOfInFlight.get(agentId) ?? Promise.resolve();
+  const next = prev.then(async () => {
+    const edge = store.getEdgeByChildSync(agentId);
+    const value: ForkOfMeta = edge ? { parent: edge.parentAgentId, kind: edge.kind, merged: edge.mergedBackAt != null } : null;
+    try {
+      const current = forkOfWritten.has(agentId)
+        ? forkOfWritten.get(agentId)
+        : (await loadAgent(paseo, agentId)).metadata?.[FORK_OF_KEY];
+      if (sameForkOf(current, value)) {
+        forkOfWritten.set(agentId, value);
+        return;
+      }
+      await paseo.agents.ref(agentId).setMetadata({ [FORK_OF_KEY]: value });
+      forkOfWritten.set(agentId, value);
+    } catch {
+      // archived or deleted agents keep whatever they had
+    }
+  });
+  forkOfInFlight.set(agentId, next);
+  void next.finally(() => {
+    if (forkOfInFlight.get(agentId) === next) forkOfInFlight.delete(agentId);
+  });
+}
+
+/** Binds the client used for fork metadata and tags every recorded fork once (older forks predate the tag). */
+export function bindLineageSync(paseo: PaseoApi): void {
+  if (lineagePaseo) return;
+  lineagePaseo = paseo;
+  void store.read((s) => s.edges.map((e) => e.childAgentId)).then((children) => children.forEach(syncForkOf));
 }
 export function emitChange(...agentIds: Array<string | null | undefined>) {
   emitLineageChanged(...agentIds);

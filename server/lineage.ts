@@ -1,3 +1,4 @@
+import { OWN_PROMPT_KEY } from "../shared/cards.ts";
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import type { PaseoWorkspace } from "@getpaseo/client";
@@ -401,6 +402,7 @@ export async function runDistill(paseo: PaseoApi, input: RpcInput<typeof distill
     title: "Threads: AI distill",
     background: true,
     labels: { [LABEL]: "distill" },
+    metadata: { [OWN_PROMPT_KEY]: "" },
     prompt: DISTILL_PROMPT[input.purpose],
     attachments: [textAttachment("Material to distill", input.text)],
   });
