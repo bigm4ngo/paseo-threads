@@ -2,12 +2,26 @@ import type { PluginSidebarViewProps, AgentRef, ProjectRef, WorkspaceRef } from 
 import type { PluginAgentSnapshot } from "@getpaseo/plugin";
 import { useAgent, useAgents, useProject, useProjects, useRpc, useSettings, useWorkspace, useWorkspaces } from "@getpaseo/plugin/client";
 import { copyText, Icon, Modal, ProjectIcon as HostProjectIcon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Pressable, ScrollView, Text, View, type LayoutChangeEvent } from "react-native";
 import { FORK_OF_KEY } from "../shared/cards";
 import { sidebarArchive, sidebarPrefs, sidebarWorkspacePin, sidebarWorkspaceRename } from "../shared/contracts";
-import { iconTone, projectOrderKey, rankIn, readDefaultSidebarOrder, type DefaultSidebarOrder } from "../shared/sidebarOrder";
+import {
+  computeDropIndex,
+  iconTone,
+  moveItem,
+  ORDER_STORAGE_KEY,
+  projectOrderKey,
+  rankIn,
+  readDefaultSidebarOrder,
+  reorderSubsetInOrder,
+  VIEW_STORAGE_KEY,
+  writeDefaultProjectOrder,
+  writeDefaultWorkspaceOrder,
+  type DefaultSidebarOrder,
+} from "../shared/sidebarOrder";
 import { pathUp, unmergedVisible } from "../shared/sidebarTree";
+import { getAppStorage, onStorageKeysChange, trackPointerDrag } from "./web";
 
 // Sized like the default sidebar's rows: 36 high, inset 8 with rounded corners, 14-point titles.
 const ROW = 36;
@@ -33,6 +47,13 @@ const forkOf = (a: PluginAgentSnapshot) => a.metadata[FORK_OF_KEY] as ForkOf;
 const parentOf = (a: PluginAgentSnapshot) => forkOf(a)?.parent ?? a.labels[COMPARE_SOURCE] ?? "";
 const kindOf = (a: PluginAgentSnapshot) => forkOf(a)?.kind ?? (a.labels[COMPARE_SOURCE] ? "compare" : "fork");
 
+type WorkspaceMoveInfo = {
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
+};
+
 type MenuTarget =
   | {
       kind: "workspace";
@@ -44,6 +65,7 @@ type MenuTarget =
       pinned: boolean;
       directory: string;
       branch: string | null;
+      move: WorkspaceMoveInfo | null;
     }
   | {
       kind: "agent";
@@ -56,6 +78,10 @@ type MenuTarget =
 interface Tree {
   view: PluginSidebarViewProps;
   order: DefaultSidebarOrder;
+  reorderProjects: (visibleKeys: readonly string[], reorderedVisibleKeys: readonly string[]) => void;
+  reorderWorkspaces: (projectKey: string, pinned: boolean, visibleKeys: readonly string[], reorderedVisibleKeys: readonly string[]) => void;
+  /** Workspaces whose non-background agents are all nested forks, so they don't render a project row. */
+  hiddenWorkspaces: ReadonlySet<string>;
   /** Shown children of each agent, oldest first; filtered by the merged setting. */
   kids: (agentId: string) => readonly AgentRef[];
   /** Agents drawn under another agent, so they are not a workspace's own. */
@@ -95,8 +121,48 @@ export function ThreadsSidebar(view: PluginSidebarViewProps) {
   const settings = useSettings(sidebarPrefs);
   const prefs = settings.status === "ready" ? settings.values : null;
   const showMerged = prefs?.showMerged ?? false;
-  // Read when the view opens; the order only changes by dragging in the default view.
-  const order = useMemo(() => readDefaultSidebarOrder(appStorage()), []);
+  // Sync with Paseo's saved sidebar order on mount, across windows, and whenever this view moves a row.
+  const [order, setOrder] = useState<DefaultSidebarOrder>(() => readDefaultSidebarOrder(getAppStorage()));
+  useEffect(
+    () => onStorageKeysChange([ORDER_STORAGE_KEY, VIEW_STORAGE_KEY], () => setOrder(readDefaultSidebarOrder(getAppStorage()))),
+    [],
+  );
+  const reorderProjects = (visibleKeys: readonly string[], reorderedVisibleKeys: readonly string[]) => {
+    const saved = writeDefaultProjectOrder(getAppStorage(), { visibleKeys, reorderedVisibleKeys });
+    if (saved) {
+      setOrder(saved);
+      return;
+    }
+    setOrder((prev) => ({
+      ...prev,
+      projects: reorderSubsetInOrder(prev.projects, visibleKeys, reorderedVisibleKeys),
+    }));
+  };
+  const reorderWorkspaces = (
+    projectKey: string,
+    pinned: boolean,
+    visibleKeys: readonly string[],
+    reorderedVisibleKeys: readonly string[],
+  ) => {
+    const saved = writeDefaultWorkspaceOrder(getAppStorage(), { projectKey, pinned, visibleKeys, reorderedVisibleKeys });
+    if (saved) {
+      setOrder(saved);
+      return;
+    }
+    // Fallback for native mobile without shared localStorage: update this session's order in memory.
+    setOrder((prev) =>
+      pinned
+        ? { ...prev, pinned: reorderSubsetInOrder(prev.pinned, visibleKeys, reorderedVisibleKeys) }
+        : {
+            ...prev,
+            sort: "manual",
+            workspaces: {
+              ...prev.workspaces,
+              [projectKey]: reorderSubsetInOrder(prev.workspaces[projectKey] ?? [], visibleKeys, reorderedVisibleKeys),
+            },
+          },
+    );
+  };
   const projects = useProjects({
     orderBy: (a, b) =>
       byRank(
@@ -104,7 +170,66 @@ export function ThreadsSidebar(view: PluginSidebarViewProps) {
         rankIn(order.projects, projectOrderKey(order, { hostId: b.hostId, id: b.ref.id, rootPath: b.rootPath })),
       ) || byName(a.displayName, b.displayName),
   });
+  const workspacesByProject = useWorkspaces({
+    where: (w) => !w.background && w.project !== null,
+    groupBy: (w) => w.project!.key,
+  });
+  const visibleProjectRefs = useMemo(() => {
+    const nonEmpty = new Set(workspacesByProject.map((g) => g.key));
+    return projects.filter((r) => nonEmpty.has(r.key));
+  }, [projects, workspacesByProject]);
+  const projectOrderKeysRef = useRef<Record<string, string>>({});
+  const projectLayoutsRef = useRef<Record<string, { y: number; height: number }>>({});
+  const projectDragCleanupRef = useRef<(() => void) | null>(null);
+  const projectJustDraggedUntilRef = useRef(0);
+  const [projectDrag, setProjectDrag] = useState<{ fromRefKey: string; targetIndex: number } | null>(null);
+  useEffect(() => () => projectDragCleanupRef.current?.(), []);
+
+  const moveProjectInList = (fromIndex: number, toIndex: number) => {
+    if (fromIndex < 0 || toIndex < 0 || toIndex >= visibleProjectRefs.length || fromIndex === toIndex) return;
+    const keys = visibleProjectRefs.map((r) => projectOrderKeysRef.current[r.key] ?? "");
+    if (keys.some((k) => !k)) return;
+    reorderProjects(keys, moveItem(keys, fromIndex, toIndex));
+  };
+
+  const startProjectDrag = (refKey: string, clientY: number) => {
+    const refKeys = visibleProjectRefs.map((r) => r.key);
+    const fromIndex = refKeys.indexOf(refKey);
+    const startBox = projectLayoutsRef.current[refKey];
+    if (refKeys.length < 2 || fromIndex < 0 || !startBox) return;
+    projectDragCleanupRef.current?.();
+    let latestTarget = fromIndex;
+    projectDragCleanupRef.current = trackPointerDrag({
+      startY: clientY,
+      onStart: () => setProjectDrag({ fromRefKey: refKey, targetIndex: fromIndex }),
+      onMove: (deltaY) => {
+        const nextTarget = computeDropIndex(refKeys, refKey, projectLayoutsRef.current, startBox.y + MID + deltaY);
+        if (nextTarget >= 0 && nextTarget !== latestTarget) {
+          latestTarget = nextTarget;
+          setProjectDrag({ fromRefKey: refKey, targetIndex: nextTarget });
+        }
+      },
+      onEnd: (committed) => {
+        projectDragCleanupRef.current = null;
+        setProjectDrag(null);
+        if (!committed) return;
+        projectJustDraggedUntilRef.current = Date.now() + 120;
+        if (latestTarget !== fromIndex) moveProjectInList(fromIndex, latestTarget);
+      },
+    });
+  };
+
+  const projectIndicatorFor = (refKey: string): "before" | "after" | null => {
+    if (!projectDrag) return null;
+    const refKeys = visibleProjectRefs.map((r) => r.key);
+    const fromIndex = refKeys.indexOf(projectDrag.fromRefKey);
+    if (fromIndex < 0 || projectDrag.targetIndex === fromIndex) return null;
+    const others = refKeys.filter((k) => k !== projectDrag.fromRefKey);
+    if (projectDrag.targetIndex < others.length) return others[projectDrag.targetIndex] === refKey ? "before" : null;
+    return others[others.length - 1] === refKey ? "after" : null;
+  };
   const all = useAgents({ where: (a) => !a.background });
+  const allByWorkspace = useAgents({ where: (a) => !a.background, groupBy: (a) => a.workspace.key });
   const ids = useMemo(() => new Set(all.map((r) => r.id)), [all]);
   // A fork whose parent is gone (archived) is listed in its own workspace again rather than hidden.
   const groups = useAgents({
@@ -124,6 +249,11 @@ export function ThreadsSidebar(view: PluginSidebarViewProps) {
     const children = new Map(groups.map((g) => [g.key, g.items]));
     const up = new Map<string, string>();
     for (const g of groups) for (const ref of g.items) up.set(ref.id, g.key);
+    const nested = new Set(up.keys());
+    const hiddenWorkspaces = new Set<string>();
+    for (const g of allByWorkspace) {
+      if (g.items.length > 0 && g.items.every((r) => nested.has(r.id))) hiddenWorkspaces.add(g.key);
+    }
     const activePath = new Set(pathUp(up, activeId));
     let shown: ReadonlySet<string> | null = null;
     if (!showMerged) {
@@ -135,14 +265,15 @@ export function ThreadsSidebar(view: PluginSidebarViewProps) {
       shown = visible;
     }
     return {
-      nested: new Set(up.keys()),
+      nested,
+      hiddenWorkspaces,
       activePath,
       kids: (id: string) => {
         const list = children.get(id) ?? [];
         return shown ? list.filter((r) => shown.has(r.id)) : list;
       },
     };
-  }, [groups, mergedRefs, showMerged, activeId]);
+  }, [allByWorkspace, groups, mergedRefs, showMerged, activeId]);
 
   const collapsed = useMemo(() => new Set(prefs?.collapsed ?? []), [prefs?.collapsed]);
   const expanded = useMemo(() => new Set(prefs?.expanded ?? []), [prefs?.expanded]);
@@ -159,6 +290,8 @@ export function ThreadsSidebar(view: PluginSidebarViewProps) {
   const value: Tree = {
     view,
     order,
+    reorderProjects,
+    reorderWorkspaces,
     ...tree,
     collapsed,
     toggleProject: (key) => flip("collapsed", key),
@@ -184,9 +317,38 @@ export function ThreadsSidebar(view: PluginSidebarViewProps) {
       <View style={{ flex: 1 }}>
         <FilterBar showMerged={showMerged} onChange={setShowMerged} />
         <ScrollView style={{ flex: 1 }}>
-          {projects.map((ref) => (
-            <Project key={ref.key} reference={ref} />
-          ))}
+          <View>
+            {projects.map((ref) => {
+              const index = visibleProjectRefs.findIndex((r) => r.key === ref.key);
+              const move: WorkspaceMoveInfo | null =
+                index >= 0 && visibleProjectRefs.length > 1
+                  ? {
+                      canMoveUp: index > 0,
+                      canMoveDown: index < visibleProjectRefs.length - 1,
+                      onMoveUp: () => moveProjectInList(index, index - 1),
+                      onMoveDown: () => moveProjectInList(index, index + 1),
+                    }
+                  : null;
+              return (
+                <Project
+                  key={ref.key}
+                  reference={ref}
+                  move={move}
+                  isDragging={projectDrag?.fromRefKey === ref.key}
+                  dropIndicator={projectIndicatorFor(ref.key)}
+                  shouldIgnorePress={() => Date.now() < projectJustDraggedUntilRef.current}
+                  onOrderKey={(key) => {
+                    projectOrderKeysRef.current[ref.key] = key;
+                  }}
+                  onSectionLayout={(event) => {
+                    const { y, height } = event.nativeEvent.layout;
+                    projectLayoutsRef.current[ref.key] = { y, height };
+                  }}
+                  onStartDrag={(clientY) => startProjectDrag(ref.key, clientY)}
+                />
+              );
+            })}
+          </View>
         </ScrollView>
         <RowMenuModal
           target={menuTarget}
@@ -244,44 +406,189 @@ function FilterBar({ showMerged, onChange }: { showMerged: boolean; onChange: (s
   );
 }
 
-function Project({ reference }: { reference: ProjectRef }) {
-  const { view, order, collapsed, toggleProject } = useTree();
+function Project({
+  reference,
+  move,
+  isDragging,
+  dropIndicator,
+  shouldIgnorePress,
+  onOrderKey,
+  onSectionLayout,
+  onStartDrag,
+}: {
+  reference: ProjectRef;
+  move: WorkspaceMoveInfo | null;
+  isDragging: boolean;
+  dropIndicator: "before" | "after" | null;
+  shouldIgnorePress: () => boolean;
+  onOrderKey: (orderKey: string) => void;
+  onSectionLayout: (event: LayoutChangeEvent) => void;
+  onStartDrag: (clientY: number) => void;
+}) {
+  const { view, order, reorderWorkspaces, hiddenWorkspaces, collapsed, toggleProject } = useTree();
+  const [headerHovered, setHeaderHovered] = useState(false);
   const project = useProject(reference);
   const orderKey = project
     ? (projectOrderKey(order, { hostId: reference.hostId, id: reference.id, rootPath: project.rootPath }) ?? `host:${reference.hostId}:${project.rootPath}`)
     : "";
+  useEffect(() => {
+    if (orderKey) onOrderKey(orderKey);
+  }, [orderKey, onOrderKey]);
   const manual = order.workspaces[orderKey] ?? [];
-  // Pinned workspaces first, then the default sidebar's Sort setting: Manual (dragged order, then name), Created or Last prompt.
+  // Pinned workspaces first (in Paseo's pinnedWorkspaceOrder), then the default sidebar's Sort setting:
+  // Manual (dragged order, then name), Created or Last prompt.
   const workspaces = useWorkspaces({
     where: (w) => w.project?.key === reference.key && !w.background,
-    orderBy: (a, b) =>
-      (a.pinnedAt ? 0 : 1) - (b.pinnedAt ? 0 : 1) ||
-      (order.sort === "manual"
-        ? byRank(rankIn(manual, `${a.hostId}:${a.id}`), rankIn(manual, `${b.hostId}:${b.id}`)) || byName(a.name, b.name)
-        : order.sort === "lastPrompt"
-          ? time(b.lastPromptAt ?? b.createdAt) - time(a.lastPromptAt ?? a.createdAt)
-          : time(b.createdAt) - time(a.createdAt)) ||
-      a.id.localeCompare(b.id),
+    orderBy: (a, b) => {
+      const pa = a.pinnedAt ? 0 : 1;
+      const pb = b.pinnedAt ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      if (pa === 0) {
+        return (
+          byRank(rankIn(order.pinned, wsOrderKey(a)), rankIn(order.pinned, wsOrderKey(b))) ||
+          time(b.pinnedAt) - time(a.pinnedAt) ||
+          a.id.localeCompare(b.id)
+        );
+      }
+      return (
+        (order.sort === "manual"
+          ? byRank(rankIn(manual, wsOrderKey(a)), rankIn(manual, wsOrderKey(b))) || byName(a.name, b.name)
+          : order.sort === "lastPrompt"
+            ? time(b.lastPromptAt ?? b.createdAt) - time(a.lastPromptAt ?? a.createdAt)
+            : time(b.createdAt) - time(a.createdAt)) || a.id.localeCompare(b.id)
+      );
+    },
   });
+  const pinnedWorkspaces = useWorkspaces({
+    where: (w) => w.project?.key === reference.key && !w.background && w.pinnedAt != null,
+  });
+  const pinnedRefKeys = useMemo(() => new Set(pinnedWorkspaces.map((r) => r.key)), [pinnedWorkspaces]);
+  const { visiblePinned, visibleUnpinned } = useMemo(() => {
+    const p: string[] = [];
+    const u: string[] = [];
+    for (const ref of workspaces) {
+      if (hiddenWorkspaces.has(ref.key)) continue;
+      (pinnedRefKeys.has(ref.key) ? p : u).push(wsOrderKey(ref));
+    }
+    return { visiblePinned: p, visibleUnpinned: u };
+  }, [workspaces, hiddenWorkspaces, pinnedRefKeys]);
+
+  const layoutsRef = useRef<Record<string, { y: number; height: number }>>({});
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const justDraggedUntilRef = useRef(0);
+  const [drag, setDrag] = useState<{ fromKey: string; pinned: boolean; targetIndex: number } | null>(null);
+
+  useEffect(() => () => dragCleanupRef.current?.(), []);
+
   const c = view.theme.colors;
   if (!project || workspaces.length === 0) return null; // the default sidebar hides projects with no workspaces
   const closed = collapsed.has(reference.key);
+
+  const moveInGroup = (groupKeys: readonly string[], pinned: boolean, fromIndex: number, toIndex: number) => {
+    if (fromIndex < 0 || toIndex < 0 || toIndex >= groupKeys.length || fromIndex === toIndex) return;
+    reorderWorkspaces(orderKey, pinned, groupKeys, moveItem(groupKeys, fromIndex, toIndex));
+  };
+
+  const startDrag = (key: string, pinned: boolean, clientY: number) => {
+    const groupKeys = pinned ? visiblePinned : visibleUnpinned;
+    const fromIndex = groupKeys.indexOf(key);
+    const startBox = layoutsRef.current[key];
+    if (groupKeys.length < 2 || fromIndex < 0 || !startBox) return;
+    dragCleanupRef.current?.();
+    let latestTarget = fromIndex;
+    dragCleanupRef.current = trackPointerDrag({
+      startY: clientY,
+      onStart: () => setDrag({ fromKey: key, pinned, targetIndex: fromIndex }),
+      onMove: (deltaY) => {
+        const nextTarget = computeDropIndex(groupKeys, key, layoutsRef.current, startBox.y + MID + deltaY);
+        if (nextTarget >= 0 && nextTarget !== latestTarget) {
+          latestTarget = nextTarget;
+          setDrag({ fromKey: key, pinned, targetIndex: nextTarget });
+        }
+      },
+      onEnd: (committed) => {
+        dragCleanupRef.current = null;
+        setDrag(null);
+        if (!committed) return;
+        justDraggedUntilRef.current = Date.now() + 120;
+        if (latestTarget !== fromIndex) moveInGroup(groupKeys, pinned, fromIndex, latestTarget);
+      },
+    });
+  };
+
+  const indicatorFor = (key: string, pinned: boolean): "before" | "after" | null => {
+    if (!drag || drag.pinned !== pinned) return null;
+    const groupKeys = pinned ? visiblePinned : visibleUnpinned;
+    const fromIndex = groupKeys.indexOf(drag.fromKey);
+    if (fromIndex < 0 || drag.targetIndex === fromIndex) return null;
+    const others = groupKeys.filter((k) => k !== drag.fromKey);
+    if (drag.targetIndex < others.length) return others[drag.targetIndex] === key ? "before" : null;
+    return others[others.length - 1] === key ? "after" : null;
+  };
+
+  const showMoveControls = move !== null && (headerHovered || view.layout.compact);
+  const handleHeaderPointerDown = (event: { nativeEvent: { button?: number; pointerType?: string; clientY?: number } }) => {
+    const { button, pointerType, clientY } = event.nativeEvent;
+    if (pointerType && pointerType !== "mouse") return;
+    if (button !== undefined && button !== 0) return;
+    if (typeof clientY !== "number") return;
+    onStartDrag(clientY);
+  };
+
   return (
-    <View style={{ paddingTop: 8 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", minHeight: 32, paddingHorizontal: 16, gap: 6 }}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded: !closed }}
-          accessibilityLabel={`${project.displayName}, ${closed ? "expand" : "collapse"}`}
-          onPress={() => toggleProject(reference.key)}
-          style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minHeight: 32 }}
-        >
-          <ProjectIcon reference={reference} name={project.displayName} colorKey={orderKey} />
-          <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: 13, fontWeight: "500" }}>
-            {project.displayName}
-          </Text>
-          <Icon name={closed ? "ChevronRight" : "ChevronDown"} size={14} color={c.foregroundMuted} />
-        </Pressable>
+    <View onLayout={onSectionLayout} style={{ paddingTop: 8, opacity: isDragging ? 0.55 : 1 }}>
+      {dropIndicator === "before" ? (
+        <View pointerEvents="none" style={{ position: "absolute", top: 3, left: 12, right: 12, height: 2, borderRadius: 1, backgroundColor: c.accent, zIndex: 10 }} />
+      ) : null}
+      <View
+        style={{ flexDirection: "row", alignItems: "center", minHeight: 32, paddingHorizontal: 16, gap: 6 }}
+        onPointerEnter={() => setHeaderHovered(true)}
+        onPointerLeave={() => setHeaderHovered(false)}
+      >
+        <View style={{ flex: 1, minHeight: 32 }} onPointerDown={handleHeaderPointerDown}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: !closed }}
+            accessibilityLabel={`${project.displayName}, ${closed ? "expand" : "collapse"}`}
+            onPress={() => {
+              if (shouldIgnorePress()) return;
+              toggleProject(reference.key);
+            }}
+            style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minHeight: 32 }}
+          >
+            <ProjectIcon reference={reference} name={project.displayName} colorKey={orderKey} />
+            <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: 13, fontWeight: "500" }}>
+              {project.displayName}
+            </Text>
+            <Icon name={closed ? "ChevronRight" : "ChevronDown"} size={14} color={c.foregroundMuted} />
+          </Pressable>
+        </View>
+        {showMoveControls ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Move ${project.displayName} up`}
+              accessibilityState={{ disabled: !move.canMoveUp }}
+              disabled={!move.canMoveUp}
+              onPress={move.onMoveUp}
+              hitSlop={4}
+              style={({ pressed }) => ({ padding: 2, opacity: !move.canMoveUp ? 0.3 : pressed ? 0.6 : 1 })}
+            >
+              <Icon name="ArrowUp" size={13} color={c.foregroundMuted} />
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Move ${project.displayName} down`}
+              accessibilityState={{ disabled: !move.canMoveDown }}
+              disabled={!move.canMoveDown}
+              onPress={move.onMoveDown}
+              hitSlop={4}
+              style={({ pressed }) => ({ padding: 2, opacity: !move.canMoveDown ? 0.3 : pressed ? 0.6 : 1 })}
+            >
+              <Icon name="ArrowDown" size={13} color={c.foregroundMuted} />
+            </Pressable>
+          </View>
+        ) : null}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`New workspace in ${project.displayName}`}
@@ -291,12 +598,64 @@ function Project({ reference }: { reference: ProjectRef }) {
           <Icon name="Plus" size={14} color={c.foregroundMuted} />
         </Pressable>
       </View>
-      {closed ? null : workspaces.map((ref) => <Workspace key={ref.key} reference={ref} />)}
+      {closed ? null : (
+        <View>
+          {workspaces.map((ref) => {
+            const key = wsOrderKey(ref);
+            const pinned = pinnedRefKeys.has(ref.key);
+            const groupKeys = pinned ? visiblePinned : visibleUnpinned;
+            const index = groupKeys.indexOf(key);
+            const move: WorkspaceMoveInfo | null =
+              index >= 0 && groupKeys.length > 1
+                ? {
+                    canMoveUp: index > 0,
+                    canMoveDown: index < groupKeys.length - 1,
+                    onMoveUp: () => moveInGroup(groupKeys, pinned, index, index - 1),
+                    onMoveDown: () => moveInGroup(groupKeys, pinned, index, index + 1),
+                  }
+                : null;
+            return (
+              <Workspace
+                key={ref.key}
+                reference={ref}
+                move={move}
+                isDragging={drag?.fromKey === key}
+                dropIndicator={indicatorFor(key, pinned)}
+                shouldIgnorePress={() => Date.now() < justDraggedUntilRef.current}
+                onRowLayout={(event) => {
+                  const { y, height } = event.nativeEvent.layout;
+                  layoutsRef.current[key] = { y, height };
+                }}
+                onStartDrag={(clientY) => startDrag(key, pinned, clientY)}
+              />
+            );
+          })}
+        </View>
+      )}
+      {dropIndicator === "after" ? (
+        <View pointerEvents="none" style={{ position: "absolute", bottom: -1, left: 12, right: 12, height: 2, borderRadius: 1, backgroundColor: c.accent, zIndex: 10 }} />
+      ) : null}
     </View>
   );
 }
 
-function Workspace({ reference }: { reference: WorkspaceRef }) {
+function Workspace({
+  reference,
+  move,
+  isDragging,
+  dropIndicator,
+  shouldIgnorePress,
+  onRowLayout,
+  onStartDrag,
+}: {
+  reference: WorkspaceRef;
+  move: WorkspaceMoveInfo | null;
+  isDragging: boolean;
+  dropIndicator: "before" | "after" | null;
+  shouldIgnorePress: () => boolean;
+  onRowLayout: (event: LayoutChangeEvent) => void;
+  onStartDrag: (clientY: number) => void;
+}) {
   const { view, nested, kids, activePath, expanded, toggleTree, archive, menuOpenKey, openMenu } = useTree();
   const [hovered, setHovered] = useState(false);
   const workspace = useWorkspace(reference);
@@ -321,27 +680,43 @@ function Workspace({ reference }: { reference: WorkspaceRef }) {
   // The row stands for the parent session: highlighted unless a fork below is the open one.
   const active = here && !(activeAgent && nested.has(activeAgent.id));
   // Opening a workspace you're already in keeps its current tab, so go to the parent session instead.
-  const press = () => (here && roots[0] ? view.navigation.openAgent(roots[0]) : view.navigation.openWorkspace(reference));
+  const press = () => {
+    if (shouldIgnorePress()) return;
+    if (here && roots[0]) view.navigation.openAgent(roots[0]);
+    else view.navigation.openWorkspace(reference);
+  };
   const menuOpen = menuOpenKey === reference.key;
+  const handlePointerDown = (event: { nativeEvent: { button?: number; pointerType?: string; clientY?: number } }) => {
+    const { button, pointerType, clientY } = event.nativeEvent;
+    if (pointerType && pointerType !== "mouse") return;
+    if (button !== undefined && button !== 0) return;
+    if (typeof clientY !== "number") return;
+    onStartDrag(clientY);
+  };
   return (
-    <View>
+    <View onLayout={onRowLayout} style={isDragging ? { opacity: 0.55 } : undefined}>
+      {dropIndicator === "before" ? (
+        <View pointerEvents="none" style={{ position: "absolute", top: -1, left: 12, right: 12, height: 2, borderRadius: 1, backgroundColor: c.accent, zIndex: 10 }} />
+      ) : null}
       <View
         style={[rowStyle, { backgroundColor: active || hovered || menuOpen ? c.border : undefined }]}
         onPointerEnter={() => setHovered(true)}
         onPointerLeave={() => setHovered(false)}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Open ${title}${workspace.indicatorLabel ? `, ${workspace.indicatorLabel}` : ""}`}
-          onPress={press}
-          style={({ pressed }) => ({ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minHeight: ROW, opacity: pressed ? 0.7 : 1 })}
-        >
-          <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dot }} />
-          <Text numberOfLines={1} style={titleStyle(c.foreground)}>
-            {title}
-          </Text>
-          {workspace.pinnedAt ? <Icon name="Pin" size={11} color={c.foregroundMuted} /> : null}
-        </Pressable>
+        <View style={{ flex: 1, minHeight: ROW }} onPointerDown={handlePointerDown}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Open ${title}${workspace.indicatorLabel ? `, ${workspace.indicatorLabel}` : ""}`}
+            onPress={press}
+            style={({ pressed }) => ({ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minHeight: ROW, opacity: pressed ? 0.7 : 1 })}
+          >
+            <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dot }} />
+            <Text numberOfLines={1} style={titleStyle(c.foreground)}>
+              {title}
+            </Text>
+            {workspace.pinnedAt ? <Icon name="Pin" size={11} color={c.foregroundMuted} /> : null}
+          </Pressable>
+        </View>
         <TreeToggle count={children.length} open={open} name={title} onPress={() => toggleTree(reference.key)} />
         <Trailing
           showActions={hovered || menuOpen}
@@ -360,11 +735,15 @@ function Workspace({ reference }: { reference: WorkspaceRef }) {
               pinned: workspace.pinnedAt != null,
               directory: workspace.directory,
               branch: workspace.branch,
+              move,
             })
           }
         />
       </View>
       {open ? <Branches refs={children} depth={1} /> : null}
+      {dropIndicator === "after" ? (
+        <View pointerEvents="none" style={{ position: "absolute", bottom: -1, left: 12, right: 12, height: 2, borderRadius: 1, backgroundColor: c.accent, zIndex: 10 }} />
+      ) : null}
     </View>
   );
 }
@@ -576,26 +955,38 @@ function RowMenuModal({
     }
   };
 
-  const actionRow = (label: string, icon: "Pencil" | "Pin" | "PinOff" | "Copy" | "Archive", onPress: () => void, danger = false) => (
-    <Pressable
-      key={label}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      onPress={onPress}
-      style={({ pressed }) => ({
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 10,
-        minHeight: 40,
-        paddingHorizontal: 12,
-        borderRadius: 8,
-        backgroundColor: pressed ? c.border : undefined,
-      })}
-    >
-      <Icon name={icon} size={15} color={danger ? c.statusDanger : c.foregroundMuted} />
-      <Text style={{ color: danger ? c.statusDanger : c.foreground, fontSize: 14 }}>{label}</Text>
-    </Pressable>
-  );
+  const actionRow = (
+    label: string,
+    icon: "Pencil" | "Pin" | "PinOff" | "ArrowUp" | "ArrowDown" | "Copy" | "Archive",
+    onPress: () => void,
+    options?: { danger?: boolean; disabled?: boolean },
+  ) => {
+    const danger = options?.danger ?? false;
+    const disabled = options?.disabled ?? false;
+    return (
+      <Pressable
+        key={label}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityState={{ disabled }}
+        disabled={disabled}
+        onPress={onPress}
+        style={({ pressed }) => ({
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 10,
+          minHeight: 40,
+          paddingHorizontal: 12,
+          borderRadius: 8,
+          opacity: disabled ? 0.45 : 1,
+          backgroundColor: pressed && !disabled ? c.border : undefined,
+        })}
+      >
+        <Icon name={icon} size={15} color={danger ? c.statusDanger : c.foregroundMuted} />
+        <Text style={{ color: danger ? c.statusDanger : c.foreground, fontSize: 14 }}>{label}</Text>
+      </Pressable>
+    );
+  };
 
   return (
     <Modal title={renaming ? "Rename workspace" : target.displayName} open onOpenChange={(open) => (!open ? onClose() : undefined)}>
@@ -671,6 +1062,28 @@ function RowMenuModal({
               onTogglePin(target.id, !target.pinned, target.displayName);
               onClose();
             })}
+            {target.move
+              ? [
+                  actionRow(
+                    "Move up",
+                    "ArrowUp",
+                    () => {
+                      target.move!.onMoveUp();
+                      onClose();
+                    },
+                    { disabled: !target.move.canMoveUp },
+                  ),
+                  actionRow(
+                    "Move down",
+                    "ArrowDown",
+                    () => {
+                      target.move!.onMoveDown();
+                      onClose();
+                    },
+                    { disabled: !target.move.canMoveDown },
+                  ),
+                ]
+              : null}
             {actionRow("Copy path", "Copy", () => {
               onCopy("path", target.directory);
               onClose();
@@ -689,7 +1102,7 @@ function RowMenuModal({
                 onArchive("workspace", target.id, target.displayName);
                 onClose();
               },
-              true,
+              { danger: true },
             )}
           </View>
         ) : (
@@ -710,7 +1123,7 @@ function RowMenuModal({
                 onArchive("agent", target.id, target.displayName);
                 onClose();
               },
-              true,
+              { danger: true },
             )}
           </View>
         )}
@@ -746,14 +1159,7 @@ function ProjectIcon({
   );
 }
 
-function appStorage() {
-  try {
-    return (globalThis as { localStorage?: { getItem(key: string): string | null } }).localStorage;
-  } catch {
-    return undefined; // no web storage (mobile) or blocked: fall back to name and time order
-  }
-}
-
+const wsOrderKey = (w: { hostId: string; id: string }) => `${w.hostId}:${w.id}`;
 const time = (iso: string | null) => (iso ? Date.parse(iso) || 0 : 0);
 const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
 const byRank = (a: number, b: number) => (a === b ? 0 : a - b);

@@ -31,15 +31,112 @@ interface PasteEvent {
   clipboardData: { files: ArrayLike<BrowserFile>; getData(type: string): string } | null;
   preventDefault(): void;
 }
+interface StorageEvent {
+  key: string | null;
+}
+interface PointerMoveEvent {
+  clientY: number;
+}
+interface KeyEvent {
+  key: string;
+}
+interface WebStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
 declare const document: {
   addEventListener(name: "paste", fn: (event: PasteEvent) => void, capture: boolean): void;
   removeEventListener(name: "paste", fn: (event: PasteEvent) => void, capture: boolean): void;
+  body: { style: { userSelect: string } };
   head: { appendChild(node: StyleElement): void };
   getElementById(id: string): StyleElement | null;
   createElement(tag: "style"): StyleElement;
   createElement(tag: "input"): FileInput;
 };
+declare const window: {
+  addEventListener(name: "storage", fn: (event: StorageEvent) => void): void;
+  removeEventListener(name: "storage", fn: (event: StorageEvent) => void): void;
+  addEventListener(name: "pointermove", fn: (event: PointerMoveEvent) => void): void;
+  removeEventListener(name: "pointermove", fn: (event: PointerMoveEvent) => void): void;
+  addEventListener(name: "pointerup" | "pointercancel", fn: () => void): void;
+  removeEventListener(name: "pointerup" | "pointercancel", fn: () => void): void;
+  addEventListener(name: "keydown", fn: (event: KeyEvent) => void): void;
+  removeEventListener(name: "keydown", fn: (event: KeyEvent) => void): void;
+};
 declare const FileReader: { new (): Reader };
+
+/** Returns the app's localStorage on desktop/web, or undefined on native/blocked storage. */
+export function getAppStorage(): WebStorage | undefined {
+  if (Platform.OS !== "web") return undefined;
+  try {
+    return (globalThis as { localStorage?: WebStorage }).localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Subscribes to cross-window localStorage changes for the given keys. */
+export function onStorageKeysChange(keys: readonly string[], onChange: () => void): () => void {
+  if (Platform.OS !== "web") return () => undefined;
+  const watched = new Set(keys);
+  const handler = (event: StorageEvent) => {
+    if (event.key === null || watched.has(event.key)) onChange();
+  };
+  window.addEventListener("storage", handler);
+  return () => window.removeEventListener("storage", handler);
+}
+
+/**
+ * Tracks a vertical mouse drag across the window after `pointerdown`.
+ * Cancels cleanly on Escape, `pointercancel`, or calling the returned cleanup function.
+ */
+export function trackPointerDrag(handlers: {
+  startY: number;
+  threshold?: number;
+  onStart?: () => void;
+  onMove: (deltaY: number) => void;
+  onEnd: (committed: boolean, deltaY: number) => void;
+}): () => void {
+  if (Platform.OS !== "web") return () => undefined;
+  const threshold = handlers.threshold ?? 6;
+  let active = false;
+  let lastDelta = 0;
+  let done = false;
+  const previousUserSelect = document.body.style.userSelect;
+
+  const finish = (committed: boolean) => {
+    if (done) return;
+    done = true;
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onCancel);
+    window.removeEventListener("keydown", onKeyDown);
+    if (active) document.body.style.userSelect = previousUserSelect;
+    handlers.onEnd(committed && active, lastDelta);
+  };
+  const onMove = (event: PointerMoveEvent) => {
+    const deltaY = event.clientY - handlers.startY;
+    lastDelta = deltaY;
+    if (!active) {
+      if (Math.abs(deltaY) < threshold) return;
+      active = true;
+      document.body.style.userSelect = "none";
+      handlers.onStart?.();
+    }
+    handlers.onMove(deltaY);
+  };
+  const onUp = () => finish(true);
+  const onCancel = () => finish(false);
+  const onKeyDown = (event: KeyEvent) => {
+    if (event.key === "Escape") finish(false);
+  };
+
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+  window.addEventListener("pointercancel", onCancel);
+  window.addEventListener("keydown", onKeyDown);
+  return () => finish(false);
+}
 
 const STYLE_ID = "paseo-threads-hide-native-fork";
 // shortcut: Paseo's internal testID, not a public API; if a release renames it the native button
